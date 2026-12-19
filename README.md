@@ -3,8 +3,8 @@
 Manage [AuthProxy](https://authproxy.app) as code: sites, identity providers, access policies, service accounts,
 MCP servers, rate-limit policies and their attachments. Apache-2.0.
 
-> **Status: in development.** Not published on the Terraform Registry yet. This first version has the provider,
-> sign-in and `authproxy_service_account`; the other resources follow. Design: AuthProxy ADR-067.
+> **Status: in development.** Not published on the Terraform Registry yet. It has the provider, sign-in,
+> `authproxy_service_account` and `authproxy_identity_provider`; the other resources follow. Design: AuthProxy ADR-067.
 
 ## Sign-in: no token to configure
 
@@ -71,6 +71,49 @@ membership), plan and destroy stop with an error instead.
 
 Import with `terraform import authproxy_service_account.deploy acme/deploy`, or with an `import` block and
 `identity = { organization = "acme", slug = "deploy" }` (Terraform 1.12+).
+
+### `authproxy_identity_provider`
+
+An organization's OpenID Connect provider (Okta, Entra ID, Keycloak, Auth0, …). The built-ins (`google`, `github`,
+`microsoft`) are not resources. See [examples/identity-provider](examples/identity-provider/main.tf).
+
+```hcl
+resource "authproxy_identity_provider" "okta" {
+  slug                     = "okta"
+  name                     = "Okta"
+  issuer                   = "https://acme.okta.com"
+  client_id                = "0oa1b2c3d4"
+  client_secret_wo         = var.okta_client_secret   # write-only: never in state
+  client_secret_wo_version = 1                        # bump to send a new secret
+}
+```
+
+- **The client secret is write-only** (Terraform 1.11+): it is sent when the provider is created, when
+  `client_secret_wo_version` changes, and when `issuer` changes (AuthProxy requires the secret with a new issuer, so it
+  is never sent where it wasn't entered for). It is never stored in state or plan, and never read back. Changing only
+  the secret's value plans nothing: bump the version. A plan that changes `issuer` without a new version warns that the
+  secret goes out with it.
+- `issuer` has no trailing slash (AuthProxy strips it; write `https://acme.auth0.com`, not `https://acme.auth0.com/`).
+- Every other setting is managed: scopes, claims (`email_claim`, `name_claim`, `sub_claim`, `groups_claim`),
+  `use_userinfo`, `assume_email_verified`, `display_name`, `redirect`, `backchannel_logout`, `rp_logout`, and the ID-JAG
+  settings (`id_jag`, `id_jag_issuer`, `id_jag_assume_email_verified`: owners and admins only). A setting removed from
+  the configuration goes back to its default, except `display_name` and `redirect`, which keep their current value.
+  `display_name` is sent only when the configuration sets it (60 characters at most; a provider created without one
+  takes its `name`, up to 100).
+- Settings the create doesn't take (logout, `redirect`, ID-JAG) are applied by an update right after it. If AuthProxy
+  refuses that update (an ID-JAG setting by a member, an ID-JAG issuer off the issuer's origin), the new provider is
+  deleted and the apply fails with nothing in state. Leave the ID-JAG settings to an owner or admin.
+- Clearing `description` needs AuthProxy's fix for clearing an IdP description (monorepo PR, ADR-067); until it is
+  deployed, a cleared description fails the apply with an inconsistent result.
+- Outputs to register at the IdP: `redirect_uri`, `backchannel_logout_uri`, `post_logout_redirect_uri`. They carry
+  AuthProxy's id for the provider, so changing `slug` or `organization` (a replacement) changes them: register the new
+  URIs at the IdP.
+- Changing `issuer` or `client_id` drops every stored IdP grant (users sign in again).
+- Outbound token exchange (`tokenExchange`, ADR-033) isn't managed yet: whatever is set stays as it is. An issuer
+  change that would need the token-exchange secret again (a separate exchange client) is refused by AuthProxy and
+  can't be repaired from Terraform until token exchange is managed: change it in the dashboard.
+- After an import, state has no `client_secret_wo_version`: the first apply sets it and sends the secret once.
+- A provider still attached to a site can't be deleted (AuthProxy answers `in_use`): detach it first.
 
 ## Development
 

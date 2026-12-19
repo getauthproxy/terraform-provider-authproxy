@@ -2,9 +2,11 @@ package provider
 
 import (
 	"context"
+	"fmt"
+	"net/url"
 	"regexp"
 	"strings"
-	"unicode/utf8"
+	"unicode/utf16"
 
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 )
@@ -30,12 +32,22 @@ func (r stringRule) ValidateString(_ context.Context, req validator.StringReques
 	}
 }
 
+// utf16Len is a string's length as the API's zod `.max()` counts it (JavaScript string length: UTF-16 code units, so
+// an emoji counts 2).
+func utf16Len(v string) int {
+	n := 0
+	for _, r := range v { // range yields U+FFFD (one unit) for invalid UTF-8, never a surrogate
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
 // trimmedText: at most max characters, at least min, no leading or trailing whitespace.
 func trimmedText(min, max int) stringRule {
 	return stringRule{
 		desc: "text without leading or trailing spaces",
 		check: func(v string) string {
-			n := utf8.RuneCountInString(v)
+			n := utf16Len(v)
 			switch {
 			case n < min:
 				return "must not be empty"
@@ -78,4 +90,136 @@ func slugValue() stringRule {
 			return ""
 		},
 	}
+}
+
+// oidcIssuer: an https:// URL as AuthProxy stores it: no query or fragment, and no trailing slash (the server strips it,
+// which would make the applied value differ from the configuration; Auth0's issuers end in one: leave it out).
+func oidcIssuer() stringRule {
+	return stringRule{
+		desc: "an https:// issuer URL without a trailing slash",
+		check: func(v string) string {
+			u, err := url.Parse(v)
+			switch {
+			case strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "":
+				return "must be an https:// URL"
+			case u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(v, "?#"):
+				return "must not contain a query string or fragment"
+			case strings.HasSuffix(v, "/"):
+				return "must not end with a slash (AuthProxy strips it; write " + strings.TrimRight(v, "/") + ")"
+			}
+			return ""
+		},
+	}
+}
+
+// httpsOrigin: an https:// origin with no path, query or fragment (the ID-JAG issuer override).
+func httpsOrigin() stringRule {
+	return stringRule{
+		desc: "an https:// origin",
+		check: func(v string) string {
+			u, err := url.Parse(v)
+			if strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" ||
+				u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(v, "?#") || u.User != nil {
+				return "must be an https:// origin with no path, e.g. https://acme.okta.com"
+			}
+			// AuthProxy compares the value with its URL origin, which lower-cases the host and drops the default port.
+			if origin := "https://" + strings.TrimSuffix(strings.ToLower(u.Host), ":443"); v != origin {
+				return "must be written as its origin: " + origin
+			}
+			return ""
+		},
+	}
+}
+
+// secretText: 1..max characters, taken as given (secrets are not trimmed).
+func secretText(max int) stringRule {
+	return stringRule{desc: "a secret", check: func(v string) string {
+		if v == "" || utf16Len(v) > max {
+			return fmt.Sprintf("must be 1-%d characters", max)
+		}
+		return ""
+	}}
+}
+
+var claimRE = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,128}$`)
+
+// claimName: an OIDC claim name, as the API accepts it.
+func claimName() stringRule {
+	return stringRule{
+		desc: "a claim name",
+		check: func(v string) string {
+			if !claimRE.MatchString(v) {
+				return "must be 1-128 of letters, digits and _ . : / -"
+			}
+			return ""
+		},
+	}
+}
+
+// oidcScopes: scopes separated by single spaces, including openid, at most 512 characters.
+func oidcScopes() stringRule {
+	return stringRule{
+		desc: "OIDC scopes including openid",
+		check: func(v string) string {
+			if utf16Len(v) > 512 || !scopesRE.MatchString(v) {
+				return "must be scopes separated by single spaces (512 characters at most)"
+			}
+			for _, s := range strings.Fields(v) {
+				if s == "openid" {
+					return ""
+				}
+			}
+			return "must include \"openid\""
+		},
+	}
+}
+
+// oneOf: one of the given values.
+func oneOf(values ...string) stringRule {
+	return stringRule{
+		desc: "one of " + strings.Join(values, ", "),
+		check: func(v string) string {
+			for _, ok := range values {
+				if v == ok {
+					return ""
+				}
+			}
+			return "must be one of " + strings.Join(values, ", ")
+		},
+	}
+}
+
+// notBuiltInIdP: google, github and microsoft are reserved for the built-in providers.
+func notBuiltInIdP() stringRule {
+	return stringRule{
+		desc: "not a built-in provider's slug",
+		check: func(v string) string {
+			if builtInIdPs[v] {
+				return "is reserved for a built-in provider (attach the built-in to sites instead)"
+			}
+			return ""
+		},
+	}
+}
+
+// matches: the whole value matches re.
+func matches(re *regexp.Regexp, what string) stringRule {
+	return stringRule{desc: what, check: func(v string) string {
+		if !re.MatchString(v) {
+			return "must be " + what
+		}
+		return ""
+	}}
+}
+
+var noControlRE = regexp.MustCompile(`^[^\x00-\x1f\x7f]+$`)
+
+// claimSegment: one segment of a claim path: 1-256 characters (UTF-16, as the API counts), no control characters.
+func claimSegment() stringRule {
+	return stringRule{desc: "1-256 characters without control characters", check: func(v string) string {
+		if n := utf16Len(v); n < 1 || n > 256 || !noControlRE.MatchString(v) {
+			return "must be 1-256 characters without control characters"
+		}
+		return ""
+	}}
 }

@@ -13,4 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `organization`, `environment`, `profile` and `cli_path`; no token argument.
 - `authproxy_service_account`: create, read, update, delete, import by id (`<organization>/<slug>`) or identity;
   plan-time checks of the values AuthProxy would normalise; a change of organization replaces it.
+- `authproxy_identity_provider`: generic OIDC providers, with the client secret as a write-only argument
+  (`client_secret_wo` + `client_secret_wo_version`), never in state; import by id or identity.
+  `display_name` is sent only when set; a refused follow-up update deletes the new provider instead of leaving it tainted;
+  a plan that changes `issuer` warns that the secret goes out with it.
 - GET, PATCH and DELETE are retried on 429 and 503 (Retry-After honoured, three times at most); POST never is.

@@ -23,8 +23,16 @@ func TestValidatorLimits(t *testing.T) {
 		ok   []string
 		bad  []string
 	}{
-		{"name", trimmedText(1, 100), []string{"CI", strings.Repeat("n", 100), strings.Repeat("é", 100)},
-			[]string{"", strings.Repeat("n", 101), " CI", "CI "}},
+		{"name", trimmedText(1, 100), []string{"CI", strings.Repeat("n", 100), strings.Repeat("é", 100), strings.Repeat("😀", 50)},
+			[]string{"", strings.Repeat("n", 101), " CI", "CI ", strings.Repeat("😀", 51)}},
+		{"display name", trimmedText(1, 60), []string{strings.Repeat("d", 60)}, []string{strings.Repeat("d", 61), strings.Repeat("😀", 31)}},
+		{"secret", secretText(2048), []string{strings.Repeat("é", 2048), "x"}, []string{"", strings.Repeat("😀", 1025)}},
+		{"oidc scopes", oidcScopes(), []string{"openid", "openid " + strings.Repeat("é", 505)}, []string{"email", "openid " + strings.Repeat("😀", 253)}},
+		{"claim segment", claimSegment(), []string{"groups", strings.Repeat("g", 256), strings.Repeat("é", 256)},
+			[]string{"", strings.Repeat("g", 257), strings.Repeat("😀", 129), "a\nb"}},
+		{"ID-JAG issuer", httpsOrigin(), []string{"https://acme.okta.com", "https://acme.okta.com:8443"},
+			[]string{"https://Acme.okta.com", "https://acme.okta.com:443", "https://acme.okta.com/", "http://acme.okta.com",
+				"https://acme.okta.com/oauth2", "https://u@acme.okta.com", "https://acme.okta.com?x"}},
 		{"description", trimmedText(0, 500), []string{"", strings.Repeat("d", 500)},
 			[]string{strings.Repeat("d", 501), "x\n"}},
 		{"scopes", scopeList(), []string{"mcp:use", "mcp:use api:deploy", strings.Repeat("s", 200)},
