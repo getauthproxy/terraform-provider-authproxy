@@ -22,6 +22,8 @@ type fakeAttachedServer struct {
 
 type fakeSite struct {
 	slug, siteType string
+	name           string
+	settings       map[string]any // the site-level fields of the view (authproxy_site), see newFakeSettings
 	idps, policies []string
 	accounts       []string
 	servers        []*fakeAttachedServer
@@ -65,9 +67,14 @@ func (s *fakeSite) view(servers map[string]*fakeMCPServer, old bool) map[string]
 	for _, t := range s.tools {
 		tools = append(tools, map[string]any{"tool": t, "policy": map[string]any{"slug": s.toolPolicy[t], "name": s.toolPolicy[t]}})
 	}
-	return map[string]any{"slug": s.slug, "siteType": s.siteType, "identityProviders": refs(s.idps), "accessPolicies": refs(s.policies),
+	v := map[string]any{"slug": s.slug, "siteType": s.siteType, "identityProviders": refs(s.idps), "accessPolicies": refs(s.policies),
 		"serviceAccounts": refs(s.accounts), "mcpServers": attached, "registeredClients": refs(s.clients),
-		"rateLimits": map[string]any{"caller": limit("caller"), "site": limit("site"), "tools": tools}}
+		"rateLimits": map[string]any{"caller": limit("caller"), "site": limit("site"), "tools": tools},
+		"id":         "site_" + s.slug, "name": s.name, "subdomain": s.slug, "url": "https://" + s.slug + ".on.example.test"}
+	for k, x := range s.settings {
+		v[k] = x
+	}
+	return v
 }
 
 // moveTo: attach semantics shared by the ordered kinds (append when new; `position` moves it, shifting the others).
@@ -115,8 +122,42 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		if siteType == "" {
 			siteType = "web"
 		}
-		s := &fakeSite{slug: slug, siteType: siteType, idps: []string{"google", "github"}, policies: []string{slug + "-access"},
-			limits: map[string]string{}, toolPolicy: map[string]string{}}
+		name, _ := body["name"].(string)
+		idps := []string{"google", "github"}
+		if p, ok := body["allowedProviders"].([]any); ok {
+			idps = nil
+			for _, x := range p {
+				idps = append(idps, x.(string))
+			}
+		}
+		settings := newFakeSettings()
+		backend, _ := body["backendUrl"].(string)
+		switch {
+		case body["template"] != nil:
+			tpl := body["template"].(string)
+			siteType = map[string]string{"sample_app": "web", "public_mcp": "mcp", "openapi_petstore": "mcp"}[tpl]
+			settings["template"] = tpl
+			settings["backendUrl"] = "https://demo.example.test/" + tpl
+			if tpl == "sample_app" {
+				settings["identityAssertionMethod"] = "signed_jwt"
+			}
+		case body["tunnel"] != nil:
+			hint, _ := body["tunnel"].(map[string]any)["localUrlHint"].(string)
+			settings["backendUrl"] = fakeTunnelSentinel
+			settings["tunnel"] = fakeTunnelView(true, hint)
+		default:
+			if msg := fakeBackendRefusal(backend); msg != "" {
+				refuse(400, "local_backend", msg)
+				return
+			}
+			settings["backendUrl"] = backend
+		}
+		if _, taken := f.siteMap[slug]; taken {
+			refuse(409, "slug_taken", "That slug is taken")
+			return
+		}
+		s := &fakeSite{slug: slug, name: name, siteType: siteType, idps: idps, policies: []string{slug + "-access"},
+			limits: map[string]string{}, toolPolicy: map[string]string{}, settings: settings}
 		f.siteMap[slug] = s
 		reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews)})
 		return
@@ -144,6 +185,10 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		case http.MethodGet:
 			reply(200, map[string]any{"site": s.view(f.servers, f.oldSiteViews)})
 		case http.MethodDelete:
+			if c := r.URL.Query().Get("confirm"); c != "" && !strings.EqualFold(c, s.name) {
+				refuse(400, "confirmation_mismatch", "confirm must be the site's name")
+				return
+			}
 			delete(f.siteMap, s.slug)
 			reply(200, map[string]any{"success": true})
 		}
@@ -157,6 +202,9 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 			return false
 		}
 		return true
+	}
+	if f.siteSetting(s, action, body, reply, refuse) {
+		return
 	}
 	switch action {
 	case "identity-providers/attach", "identity-providers/detach":
@@ -352,4 +400,118 @@ func has(list []string, x string) bool {
 		}
 	}
 	return false
+}
+
+const fakeTunnelSentinel = "https://tunnel.authproxy.internal"
+
+// newFakeSettings: a new site's settings as createSite stores them.
+func newFakeSettings() map[string]any {
+	return map[string]any{"backendUrl": nil, "template": nil, "tunnel": nil, "enabled": true, "sessionDuration": 86400.0,
+		"sessionRefresh": true, "sessionMaxLifetime": 604800.0, "attributeMaxAge": nil, "cimdEnabled": true, "dcrEnabled": true,
+		"cimdAllowedHosts": nil, "codeMode": "off", "mcpApps": false, "idJag": false, "accessRequests": false,
+		"backendAuthMethod": "shared_secret", "identityAssertionMethod": "none", "identityAssertionConfig": nil}
+}
+
+func fakeTunnelView(active bool, hint string) map[string]any {
+	var h any
+	if hint != "" {
+		h = hint
+	}
+	return map[string]any{"active": active, "status": "never_connected", "localUrlHint": h}
+}
+
+func fakeBackendRefusal(u string) string {
+	switch {
+	case u == "":
+		return "Backend URL is required"
+	case strings.Contains(u, "localhost") || strings.Contains(u, "127.0.0.1"):
+		return "A local address can't be a backend: use a tunnel"
+	}
+	return ""
+}
+
+// siteSetting: the site-level writes of authproxy_site (sites.ts, tunnels.ts rules); false when action is another one.
+func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, reply func(int, any), refuse func(int, string, string)) bool {
+	set := s.settings
+	done := func() { reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews)}) }
+	switch action {
+	case "type":
+		t, _ := body["siteType"].(string)
+		if t != "mcp" {
+			set["mcpApps"] = false
+			set["codeMode"] = "off"
+		}
+		if t == "web" {
+			set["idJag"] = false
+		}
+		s.siteType = t
+	case "backend":
+		u, _ := body["backendUrl"].(string)
+		if msg := fakeBackendRefusal(u); msg != "" {
+			refuse(400, "local_backend", msg)
+			return true
+		}
+		set["backendUrl"] = u
+		if t, ok := set["tunnel"].(map[string]any); ok {
+			t["active"] = false
+		}
+	case "tunnel":
+		t, _ := set["tunnel"].(map[string]any)
+		if body["enable"] == true {
+			if t == nil {
+				t = fakeTunnelView(true, "")
+				set["tunnel"] = t
+			}
+			t["active"] = true
+			set["backendUrl"] = fakeTunnelSentinel
+		} else if t == nil || t["active"] != true {
+			refuse(400, "not_tunnel_site", "This site isn't served through AuthProxy Tunnel")
+			return true
+		}
+		if h, ok := body["localUrlHint"]; ok {
+			t["localUrlHint"] = h
+		}
+	case "session":
+		for _, k := range []string{"sessionDuration", "sessionRefresh", "sessionMaxLifetime", "attributeMaxAge"} {
+			if v, ok := body[k]; ok {
+				set[k] = v
+			}
+		}
+		if set["sessionDuration"].(float64) > set["sessionMaxLifetime"].(float64) {
+			refuse(400, "invalid", "sessionDuration must not exceed sessionMaxLifetime")
+			return true
+		}
+	case "client-registration":
+		for _, k := range []string{"cimdEnabled", "dcrEnabled", "cimdAllowedHosts"} {
+			if v, ok := body[k]; ok {
+				set[k] = v
+			}
+		}
+	case "identity-assertion":
+		set["identityAssertionMethod"] = body["method"]
+		set["identityAssertionConfig"] = nil
+		if c, ok := body["config"].(map[string]any); ok && body["method"] == "signed_jwt" && len(c) > 0 {
+			set["identityAssertionConfig"] = c
+		}
+	case "access-requests":
+		set["accessRequests"] = body["enabled"]
+	case "id-jag":
+		if body["enabled"] == true && s.siteType == "web" {
+			refuse(422, "wrong_site_type", "ID-JAG is for MCP and API sites")
+			return true
+		}
+		set["idJag"] = body["enabled"]
+	case "mcp-apps":
+		if body["mcpApps"] == true && s.siteType != "mcp" {
+			refuse(422, "not_mcp_site", "MCP Apps need an mcp site")
+			return true
+		}
+		set["mcpApps"] = body["mcpApps"]
+	case "enabled":
+		set["enabled"] = body["enabled"]
+	default:
+		return false
+	}
+	done()
+	return true
 }

@@ -11,11 +11,29 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
 // notYet: x-resources types the provider doesn't implement yet (ADR-067 §16). Remove an entry with the PR that adds it.
-var notYet = map[string]string{
-	"site": "§16 #10",
+var notYet = map[string]string{}
+
+// siteWrites: what authproxy_site does with each of the site's x-resources updates: the URL segment it writes, or why
+// not (yet). A new sites_update_* in the registry fails TestSiteWritesCoverTheRegistry until it is placed here.
+var siteWrites = map[string]string{
+	"sites_update_type":                "type",
+	"sites_update_backend":             "backend",
+	"sites_update_tunnel":              "tunnel",
+	"sites_update_session":             "session",
+	"sites_update_client_registration": "client-registration",
+	"sites_update_identity_assertion":  "identity-assertion",
+	"sites_update_access_requests":     "access-requests",
+	"sites_update_id_jag":              "id-jag",
+	"sites_update_mcp_apps":            "mcp-apps",
+	"sites_set_enabled":                "enabled",
+	"sites_update_backend_auth":        "later: depends on attachments (token exchange), its own resource",
+	"sites_update_code_mode":           "later: depends on an MCP attachment, its own resource",
+	"sites_update_path_rules":          "later: §16 #10b",
+	"sites_update_mcp_tool_rules":      "later: on authproxy_site_mcp_server, §16 #10b",
 }
 
 // xResources: the `x-resources` section of the dashboard's OpenAPI document (ADR-067 §5), kept whole in
@@ -23,7 +41,8 @@ var notYet = map[string]string{
 // noticed, not only a new type. Only `type` is read here; the contract test compares the whole object.
 type xResources struct {
 	Resources []struct {
-		Type string `json:"type"`
+		Type   string   `json:"type"`
+		Update []string `json:"update"`
 	} `json:"resources"`
 	Attachments []struct {
 		Type      string   `json:"type"`
@@ -148,5 +167,57 @@ func TestAttachmentKindsMatchTheRegistry(t *testing.T) {
 	}
 	for typ := range byType {
 		t.Errorf("attachmentKind %s isn't in x-resources", typ)
+	}
+}
+
+// Every update the registry lists for `site` is placed in siteWrites, and the segments listed there are the ones the
+// resource writes (checked against writes() for a plan that changes everything).
+func TestSiteWritesCoverTheRegistry(t *testing.T) {
+	var ops []string
+	for _, r := range snapshot(t).Resources {
+		if r.Type == "site" {
+			ops = r.Update
+		}
+	}
+	if len(ops) == 0 {
+		t.Fatal("no site updates in the snapshot")
+	}
+	seen := map[string]bool{}
+	for _, op := range ops {
+		seen[op] = true
+		if _, ok := siteWrites[op]; !ok {
+			t.Errorf("%s: not placed in siteWrites", op)
+		}
+	}
+	for op := range siteWrites {
+		if !seen[op] {
+			t.Errorf("%s: in siteWrites but not in x-resources", op)
+		}
+	}
+	want := map[string]bool{}
+	for _, seg := range siteWrites {
+		if !strings.HasPrefix(seg, "later") {
+			want[seg] = true
+		}
+	}
+	got := map[string]bool{}
+	for _, w := range (&siteResource{}).writes(everythingChanged()) {
+		got[w.segment] = true
+	}
+	// The tunnel and the backend are alternatives: a second plan covers the backend.
+	plan, cur := everythingChanged()
+	plan.Tunnel = types.ObjectNull(siteTunnelAttrTypes)
+	for _, w := range (&siteResource{}).writes(plan, cur) {
+		got[w.segment] = true
+	}
+	for seg := range want {
+		if !got[seg] {
+			t.Errorf("siteWrites says %q, but writes() never sends it", seg)
+		}
+	}
+	for seg := range got {
+		if !want[seg] {
+			t.Errorf("writes() sends %q, which siteWrites doesn't list", seg)
+		}
 	}
 }

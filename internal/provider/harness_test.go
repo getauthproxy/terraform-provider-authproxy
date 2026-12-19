@@ -250,9 +250,7 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 			// A destroy can fail on purpose (a state this provider refuses to read): delete whatever the provider
 			// created and is still there. A 404 is the destroy having done it.
 			for _, c := range h.createdByProvider() {
-				if code, out := h.call(http.MethodDelete, h.path(c+"?confirm="+c[strings.LastIndex(c, "/")+1:]), nil); code != 200 && code != 404 {
-					t.Logf("cleanup: delete %s: %d %v", c, code, out)
-				}
+				h.deleteCreated(c)
 			}
 			// Prerequisites last: what Terraform made may still use them until it is destroyed.
 			for i := len(h.after) - 1; i >= 0; i-- {
@@ -261,6 +259,26 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 		})
 	}
 	return h
+}
+
+// deleteCreated deletes "collection/slug" (a 404 is fine). A site is confirmed with its name, and takes its own
+// "<slug>-access" policy with it (AuthProxy leaves that policy behind).
+func (h *harness) deleteCreated(c string) {
+	slug := c[strings.LastIndex(c, "/")+1:]
+	confirm := slug
+	if strings.HasPrefix(c, "sites/") {
+		if code, body := h.call(http.MethodGet, h.path(c), nil); code == 200 {
+			if site, _ := body["site"].(map[string]any); site != nil {
+				confirm, _ = site["name"].(string)
+			}
+		}
+	}
+	if code, out := h.call(http.MethodDelete, h.path(c+"?confirm="+url.QueryEscape(confirm)), nil); code != 200 && code != 404 {
+		h.t.Logf("cleanup: delete %s: %d %v", c, code, out)
+	}
+	if strings.HasPrefix(c, "sites/") {
+		h.deleteCreated("access-policies/" + slug + "-access")
+	}
 }
 
 // createdByProvider: "collection/slug" of every create the provider sent (newest first).
