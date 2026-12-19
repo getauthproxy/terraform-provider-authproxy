@@ -1,0 +1,4 @@
+{
+  "resources": ["site", "identity_provider", "access_policy", "service_account", "mcp_server", "rate_limit_policy", "registered_client"],
+  "attachments": ["site_identity_provider", "site_access_policy", "site_service_account", "site_mcp_server", "site_rate_limit_policy", "site_tool_rate_limit_policy", "site_registered_client"]
+}
