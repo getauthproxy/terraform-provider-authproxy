@@ -462,7 +462,14 @@ func (h *harness) setInUse(collection, inputKey, slug string, inUse bool) {
 		h.site = siteSlug(h.t.Name())
 		h.mustCall(http.MethodPost, h.path("sites"), map[string]any{"name": h.site, "slug": h.site, "backendUrl": "https://example.com"})
 		site := h.site
-		h.t.Cleanup(func() { h.call(http.MethodDelete, h.path("sites/"+site+"?confirm="+site), nil) })
+		h.t.Cleanup(func() {
+			h.call(http.MethodDelete, h.path("sites/"+site+"?confirm="+site), nil)
+			// A new site gets its own access policy ("<site> access", ADR-021), which outlives it.
+			policy := site + "-access"
+			if code, out := h.call(http.MethodDelete, h.path("access-policies/"+policy+"?confirm="+policy), nil); code != 200 && code != 404 {
+				h.t.Logf("cleanup: delete access-policies/%s: %d %v", policy, code, out)
+			}
+		})
 	}
 	action := "detach"
 	if inUse {
