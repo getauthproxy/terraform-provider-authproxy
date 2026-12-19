@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `display_name` is sent only when set; a refused follow-up update deletes the new provider instead of leaving it tainted;
   a plan that changes `issuer` warns that the secret goes out with it.
 - `authproxy_rate_limit_policy`: minute / hour / day / week / month limits, at least one; import by id or identity.
+- `authproxy_mcp_server`: MCP servers and OpenAPI APIs (inline or fetched spec), every outbound auth type with the
+  credential write-only (`token_wo` + `token_wo_version`), token exchange and user connection blocks, identity headers
+  and the signed identity JWT, AuthProxy Tunnel upstreams; the credential and identity never follow a URL to another
+  host unannounced; import by id or identity.
 - `authproxy_identity_provider.token_exchange`: outbound token exchange settings, with the exchange client's secret
   write-only; an absent block is never sent and never reset.
 - `authproxy_access_policy`: allow and deny rules with every condition of access rules v2 (string claim values only);

@@ -360,8 +360,11 @@ func originOf(raw string) string {
 		return ""
 	}
 	host := strings.ToLower(u.Host)
-	if u.Scheme == "https" {
+	switch strings.ToLower(u.Scheme) {
+	case "https":
 		host = strings.TrimSuffix(host, ":443")
+	case "http":
+		host = strings.TrimSuffix(host, ":80")
 	}
 	return strings.ToLower(u.Scheme) + "://" + host
 }

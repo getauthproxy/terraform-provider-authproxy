@@ -171,6 +171,36 @@ resource "authproxy_rate_limit_policy" "api" {
 - Use it with `authproxy_service_account.rate_limit_policy`; site and tool attachments come with the attachment
   resources.
 
+### `authproxy_mcp_server`
+
+```hcl
+resource "authproxy_mcp_server" "wiki" {
+  name             = "Wiki"
+  url              = "https://wiki.example.com/mcp"
+  auth_type        = "bearer"
+  token_wo         = var.wiki_token
+  token_wo_version = 1
+}
+```
+
+- `kind`: `mcp` (an MCP endpoint in `url`) or `openapi` (a REST API from `spec_url` or `spec_document`; `url` is its base
+  URL, the spec's first server when not set). Changing `kind` replaces the server.
+- `auth_type`: `none`, `bearer`, `api_key` (`api_key_in`, `api_key_name`), `shared_secret` (`secret_header_name`),
+  `token_exchange` (the `token_exchange` block) or `connection` (the `user_connection` block; owners and admins).
+- `token_wo` is write-only (Terraform 1.11+): sent on create, when `token_wo_version` or `auth_type` changes, and when
+  `url` moves to another host (AuthProxy refuses a move without it). A shared secret AuthProxy generates (no `token_wo`)
+  isn't stored in state: give your own, or rotate it in the dashboard or CLI to read it once.
+- `identity_headers` / `identity_jwt`: AuthProxy's default when never set (on for an https URL you add); without
+  `identity_jwt`, the JWT's settings are AuthProxy's too, left as they are. Moving a server that receives identity to
+  another host needs both set explicitly.
+- An unrelated change doesn't send the auth type, the token-exchange target or the connection link again (AuthProxy
+  would re-check them against the identity provider, the connection provider and every attached site).
+- `tunnel`: serve a private server through AuthProxy Tunnel (no `url`); connector keys stay in the dashboard and CLI.
+  Removing the block needs `url`.
+- `spec_document` can't be read back: an import plans it once. Neither can `token_wo_version`: an import with it in the
+  configuration plans it once, and that apply sends `token_wo` again. A change applies to every site the server is attached
+  to; a server still attached can't be deleted (`in_use`).
+
 ## Development
 
 Go (the version in `go.mod`; `GOTOOLCHAIN=auto` fetches it). `make test` runs the unit tests and the end-to-end

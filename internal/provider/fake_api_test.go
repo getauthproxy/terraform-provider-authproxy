@@ -20,6 +20,7 @@ type fakeAPI struct {
 	idps     map[string]map[string]any // slug → view
 	policies map[string]map[string]any // slug → view
 	limits   map[string]map[string]any // rate-limit policies: slug → view
+	servers  map[string]*fakeMCPServer // MCP servers: slug → server
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
 	// exchangeUsers: identity providers whose users' tokens something exchanges (retainUserTokens can't go off).
@@ -27,7 +28,7 @@ type fakeAPI struct {
 }
 
 func newFakeAPI(org string) *fakeAPI {
-	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
+	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, servers: map[string]*fakeMCPServer{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -37,6 +38,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "mcp-servers" {
+		f.mcpServers(w, r, parts, body)
+		return
+	}
 	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "rate-limit-policies" {
 		f.rateLimitPolicies(w, r, parts, body)
 		return

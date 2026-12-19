@@ -10,9 +10,10 @@ import (
 
 // eachString checks every element of a set or list of strings with a stringRule, at plan time.
 type eachString struct {
-	rule stringRule
-	max  int // most elements; 0 = no limit
-	min  int // fewest elements
+	rule   stringRule
+	max    int  // most elements; 0 = no limit
+	min    int  // fewest elements
+	unique bool // refuse a repeated value (AuthProxy would de-duplicate it: an inconsistent result)
 }
 
 var (
@@ -34,6 +35,7 @@ func (e eachString) check(values []types.String, addError func(string)) {
 	if len(values) < e.min {
 		addError(fmt.Sprintf("needs at least %d element(s)", e.min))
 	}
+	seen := map[string]bool{}
 	for _, v := range values {
 		if v.IsUnknown() || v.IsNull() {
 			continue
@@ -41,6 +43,10 @@ func (e eachString) check(values []types.String, addError func(string)) {
 		if msg := e.rule.check(v.ValueString()); msg != "" {
 			addError(fmt.Sprintf("%q %s", v.ValueString(), msg))
 		}
+		if e.unique && seen[v.ValueString()] {
+			addError(fmt.Sprintf("%q is listed twice", v.ValueString()))
+		}
+		seen[v.ValueString()] = true
 	}
 }
 
