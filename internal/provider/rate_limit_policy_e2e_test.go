@@ -133,6 +133,23 @@ func TestEndToEndRateLimitPolicyPlanChecks(t *testing.T) {
 	}
 }
 
+// A limit unknown at plan time that turns out null at apply: the apply fails before anything is sent (the server
+// would answer 422), as the plan does for a configuration without a limit.
+func TestEndToEndRateLimitPolicyLimitNullAtApplyIsRefusedBeforeSending(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+resource "terraform_data" "later" {}
+`+rlpConfig("\n  requests_per_minute = terraform_data.later.id == \"\" ? 60 : null"))
+	code, out := h.tf(dir, "apply", "-auto-approve", "-input=false")
+	if code == 0 || !strings.Contains(flat(out), "Set at least one of requests_per_minute") {
+		t.Fatalf("want an apply error naming the missing limit (%d):\n%s", code, out)
+	}
+	if h.count("POST") != 0 {
+		t.Fatal("nothing must be sent")
+	}
+}
+
 func TestEndToEndRateLimitPolicyInAHiddenOrganizationIsAnError(t *testing.T) {
 	h := newHarness(t)
 	dir := t.TempDir()

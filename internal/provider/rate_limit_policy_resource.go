@@ -125,7 +125,8 @@ func (r *rateLimitPolicyResource) ModifyPlan(ctx context.Context, req resource.M
 	planOrganization(ctx, r.data, req, resp, "rate_limit_policy_id")
 }
 
-// ValidateConfig: at least one limit (AuthProxy refuses a policy without one).
+// ValidateConfig: at least one limit (AuthProxy refuses a policy without one). An unknown limit passes at plan time;
+// Terraform validates again at apply with the known values, so one that turns out null fails there, before Create.
 func (r *rateLimitPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var cfg rateLimitPolicyModel
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)

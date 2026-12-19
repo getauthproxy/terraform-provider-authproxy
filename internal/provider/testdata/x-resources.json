@@ -1,4 +1,198 @@
 {
-  "resources": ["site", "identity_provider", "access_policy", "service_account", "mcp_server", "rate_limit_policy", "registered_client"],
-  "attachments": ["site_identity_provider", "site_access_policy", "site_service_account", "site_mcp_server", "site_rate_limit_policy", "site_tool_rate_limit_policy", "site_registered_client"]
+  "resources": [
+    {
+      "type": "site",
+      "key": "slug",
+      "create": "sites_create",
+      "read": "sites_get",
+      "readProperty": "site",
+      "update": [
+        "sites_update_type",
+        "sites_update_backend",
+        "sites_update_tunnel",
+        "sites_update_session",
+        "sites_update_client_registration",
+        "sites_update_code_mode",
+        "sites_update_mcp_apps",
+        "sites_update_id_jag",
+        "sites_update_path_rules",
+        "sites_update_mcp_tool_rules",
+        "sites_update_access_requests",
+        "sites_update_backend_auth",
+        "sites_update_identity_assertion",
+        "sites_set_enabled"
+      ],
+      "delete": "sites_delete",
+      "deleteConfirm": "name",
+      "list": "sites_list",
+      "immutable": [
+        "slug",
+        "name"
+      ]
+    },
+    {
+      "type": "identity_provider",
+      "key": "idp",
+      "create": "identity_providers_create",
+      "read": "identity_providers_get",
+      "readProperty": "identityProvider",
+      "update": [
+        "identity_providers_update"
+      ],
+      "delete": "identity_providers_delete",
+      "deleteConfirm": "key",
+      "list": "identity_providers_list",
+      "immutable": [
+        "slug"
+      ]
+    },
+    {
+      "type": "access_policy",
+      "key": "policy",
+      "create": "access_policies_create",
+      "read": "access_policies_get",
+      "readProperty": "accessPolicy",
+      "update": [
+        "access_policies_update"
+      ],
+      "delete": "access_policies_delete",
+      "deleteConfirm": "key",
+      "list": "access_policies_list",
+      "immutable": [
+        "slug"
+      ]
+    },
+    {
+      "type": "service_account",
+      "key": "sa",
+      "create": "service_accounts_create",
+      "read": "service_accounts_get",
+      "readProperty": "serviceAccount",
+      "update": [
+        "service_accounts_update"
+      ],
+      "delete": "service_accounts_delete",
+      "deleteConfirm": "key",
+      "list": "service_accounts_list",
+      "immutable": [
+        "slug"
+      ]
+    },
+    {
+      "type": "mcp_server",
+      "key": "server",
+      "create": "mcp_servers_create",
+      "read": "mcp_servers_get",
+      "readProperty": "mcpServer",
+      "update": [
+        "mcp_servers_update"
+      ],
+      "delete": "mcp_servers_delete",
+      "deleteConfirm": "key",
+      "list": "mcp_servers_list",
+      "immutable": [
+        "slug"
+      ]
+    },
+    {
+      "type": "rate_limit_policy",
+      "key": "policy",
+      "create": "rate_limit_policies_create",
+      "read": "rate_limit_policies_get",
+      "readProperty": "rateLimitPolicy",
+      "update": [
+        "rate_limit_policies_update"
+      ],
+      "delete": "rate_limit_policies_delete",
+      "deleteConfirm": "key",
+      "list": "rate_limit_policies_list",
+      "immutable": [
+        "slug"
+      ]
+    },
+    {
+      "type": "registered_client",
+      "key": "client",
+      "create": "registered_clients_create",
+      "read": "registered_clients_get",
+      "readProperty": "registeredClient",
+      "update": [
+        "registered_clients_update"
+      ],
+      "delete": "registered_clients_delete",
+      "deleteConfirm": "key",
+      "list": "registered_clients_list",
+      "immutable": [
+        "slug"
+      ]
+    }
+  ],
+  "attachments": [
+    {
+      "type": "site_identity_provider",
+      "attach": "sites_attach_identity_provider",
+      "detach": "sites_detach_identity_provider",
+      "key": [
+        "identityProvider"
+      ],
+      "siteField": "identityProviders",
+      "position": "position"
+    },
+    {
+      "type": "site_access_policy",
+      "attach": "sites_attach_access_policy",
+      "detach": "sites_detach_access_policy",
+      "key": [
+        "accessPolicy"
+      ],
+      "siteField": "accessPolicies",
+      "position": "position"
+    },
+    {
+      "type": "site_service_account",
+      "attach": "sites_attach_service_account",
+      "detach": "sites_detach_service_account",
+      "key": [
+        "serviceAccount"
+      ],
+      "siteField": "serviceAccounts"
+    },
+    {
+      "type": "site_mcp_server",
+      "attach": "sites_attach_mcp_server",
+      "detach": "sites_detach_mcp_server",
+      "key": [
+        "mcpServer"
+      ],
+      "siteField": "mcpServers",
+      "position": "position"
+    },
+    {
+      "type": "site_rate_limit_policy",
+      "attach": "sites_attach_rate_limit_policy",
+      "detach": "sites_detach_rate_limit_policy",
+      "key": [
+        "scope"
+      ],
+      "siteField": "rateLimits"
+    },
+    {
+      "type": "site_tool_rate_limit_policy",
+      "attach": "sites_attach_tool_rate_limit_policy",
+      "detach": "sites_detach_tool_rate_limit_policy",
+      "key": [
+        "tool"
+      ],
+      "siteField": "rateLimits"
+    },
+    {
+      "type": "site_registered_client",
+      "attach": "sites_attach_registered_client",
+      "detach": "sites_detach_registered_client",
+      "key": [
+        "registeredClient"
+      ],
+      "siteField": "registeredClients"
+    }
+  ]
 }

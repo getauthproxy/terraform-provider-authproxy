@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -25,13 +26,26 @@ var notYet = map[string]string{
 	"site_registered_client":      "§16 #9",
 }
 
+// xResources: the `x-resources` section of the dashboard's OpenAPI document (ADR-067 §5), kept whole in
+// testdata/x-resources.json so a changed operation (an added `sites_update_*`, a renamed op, a new attachment key) is
+// noticed, not only a new type. Only `type` is read here; the contract test compares the whole object.
 type xResources struct {
-	Resources   []string `json:"resources"`
-	Attachments []string `json:"attachments"`
+	Resources []struct {
+		Type string `json:"type"`
+	} `json:"resources"`
+	Attachments []struct {
+		Type string `json:"type"`
+	} `json:"attachments"`
 }
 
 func (x xResources) types() []string {
-	out := append(append([]string{}, x.Resources...), x.Attachments...)
+	out := []string{}
+	for _, r := range x.Resources {
+		out = append(out, r.Type)
+	}
+	for _, a := range x.Attachments {
+		out = append(out, a.Type)
+	}
 	sort.Strings(out)
 	return out
 }
@@ -47,11 +61,18 @@ func implementedTypes() map[string]bool {
 	return out
 }
 
-func snapshot(t *testing.T) xResources {
+func snapshotRaw(t *testing.T) []byte {
 	raw, err := os.ReadFile(filepath.Join("testdata", "x-resources.json"))
 	must(t, err)
+	return raw
+}
+
+func snapshot(t *testing.T) xResources {
 	var x xResources
-	must(t, json.Unmarshal(raw, &x))
+	must(t, json.Unmarshal(snapshotRaw(t), &x))
+	if len(x.Resources) == 0 || len(x.Attachments) == 0 {
+		t.Fatal("testdata/x-resources.json has no resources or attachments")
+	}
 	return x
 }
 
@@ -82,9 +103,11 @@ func TestEveryRegistryResourceIsCoveredOrNotYet(t *testing.T) {
 	}
 }
 
-// Contract mode: the snapshot is the dashboard's `x-resources`, so a resource added to the registry fails here until
-// the provider implements it or lists it in notYet.
-func TestRegistryResourcesSnapshotIsCurrent(t *testing.T) {
+// Contract mode: the snapshot is the dashboard's whole `x-resources` object (every resource's and attachment's
+// operations and keys), compared structurally. A resource added to the registry, or an operation added, renamed or
+// moved, fails here until the snapshot is refreshed and the provider follows. Named EndToEnd so the monorepo's
+// `make test-terraform-provider` (`go test -run EndToEnd`) runs it.
+func TestEndToEndRegistryResourcesSnapshotIsCurrent(t *testing.T) {
 	h := newHarness(t)
 	if !h.contract {
 		t.Skip("contract mode only: compares the snapshot with the dashboard's document")
@@ -93,26 +116,14 @@ func TestRegistryResourcesSnapshotIsCurrent(t *testing.T) {
 	if code != 200 {
 		t.Fatalf("GET /api/_manifest: %d", code)
 	}
-	raw, _ := json.Marshal(doc["x-resources"])
-	var live struct {
-		Resources   []struct{ Type string } `json:"resources"`
-		Attachments []struct{ Type string } `json:"attachments"`
+	live, ok := doc["x-resources"]
+	if !ok || live == nil {
+		t.Fatal("the dashboard's document has no x-resources")
 	}
-	must(t, json.Unmarshal(raw, &live))
-	var x xResources
-	for _, r := range live.Resources {
-		x.Resources = append(x.Resources, r.Type)
-	}
-	for _, a := range live.Attachments {
-		x.Attachments = append(x.Attachments, a.Type)
-	}
-	got, want := x.types(), snapshot(t).types()
-	if len(got) == 0 || len(got) != len(want) {
-		t.Fatalf("x-resources %v, snapshot %v: update testdata/x-resources.json", got, want)
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			t.Fatalf("x-resources %v, snapshot %v: update testdata/x-resources.json", got, want)
-		}
+	var want any
+	must(t, json.Unmarshal(snapshotRaw(t), &want))
+	if !reflect.DeepEqual(live, want) {
+		got, _ := json.MarshalIndent(live, "", "  ")
+		t.Fatalf("x-resources changed: replace testdata/x-resources.json with the dashboard's (then implement or list in notYet):\n%s", got)
 	}
 }
