@@ -16,7 +16,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -29,9 +28,14 @@ import (
 // The seven site attachments (x-resources `attachments`, ADR-067 §6.1): an organization entity (or a rate-limit
 // scope / tool rule) attached to a site with the registry's sites_attach_* / sites_detach_* and read back from
 // sites_get. One implementation, one attachmentKind per resource. The id is `<organization>/<site>/<key>`. There is no
-// update operation: attach is idempotent and re-sends the attachment's settings (position, policy, MCP namespace and
-// overrides), so a change of those is an in-place re-attach; a change of the site or the key replaces it. An
-// attachment removed outside Terraform is missing from the site on refresh, so the next plan re-creates it.
+// update operation: attach is idempotent and re-sends the attachment's settings (policy, MCP namespace and overrides),
+// so a change of those is an in-place re-attach; a change of the site or the key replaces it. An attachment removed
+// outside Terraform is missing from the site on refresh, so the next plan re-creates it.
+//
+// No `position` (ADR-067 §16 "Attachment order"): the order of identity providers, access policies and MCP servers is
+// display only (it never changes an access verdict), and one resource per attachment can't converge on an order it
+// can't see whole. A new attachment goes last, an existing one keeps its place, and a reorder in the dashboard is no
+// change for Terraform.
 
 var (
 	namespaceRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -47,7 +51,6 @@ type attachmentKind struct {
 	keyRule   stringRule // its plan-time check
 	keyDoc    string
 	siteField string // where sites_get shows it ("rateLimits" for the two rate-limit kinds)
-	position  bool   // the attach takes a `position` (identity providers, access policies, MCP servers)
 	policy    bool   // a rate-limit policy slug, re-attached in place (the scope / tool names the attachment)
 	mcp       bool   // namespace, enabled and the per-site overrides of sites_attach_mcp_server
 	summary   string
@@ -56,18 +59,18 @@ type attachmentKind struct {
 var attachmentKinds = []attachmentKind{
 	{typeName: "site_identity_provider", segment: "identity-providers", keyAttr: "identity_provider", keyInput: "identityProvider",
 		keyRule: slugValue(), keyDoc: "The identity provider's slug: a built-in (`google`, `github`, `microsoft`) or the organization's own.",
-		siteField: "identityProviders", position: true,
+		siteField: "identityProviders",
 		summary: "Offers an identity provider on a site's sign-in page. A web site keeps at least one: detaching the last one is " +
 			"refused by AuthProxy, so destroying it only removes it from state (with a warning) and it stays until the site goes. " +
 			"A new site already has the built-ins it was created with: attaching one of those adopts it."},
 	{typeName: "site_access_policy", segment: "access-policies", keyAttr: "access_policy", keyInput: "accessPolicy",
-		keyRule: slugValue(), keyDoc: "The access policy's slug.", siteField: "accessPolicies", position: true,
+		keyRule: slugValue(), keyDoc: "The access policy's slug.", siteField: "accessPolicies",
 		summary: "Attaches an access policy to a site: the union of its policies decides who gets in (none attached = nobody)."},
 	{typeName: "site_service_account", segment: "service-accounts", keyAttr: "service_account", keyInput: "serviceAccount",
 		keyRule: slugValue(), keyDoc: "The service account's slug.", siteField: "serviceAccounts",
 		summary: "Lets a service account's tokens work on an MCP or API site. Detaching it revokes the tokens it got there by token exchange."},
 	{typeName: "site_mcp_server", segment: "mcp-servers", keyAttr: "mcp_server", keyInput: "mcpServer",
-		keyRule: slugValue(), keyDoc: "The MCP server's (or REST API's) slug.", siteField: "mcpServers", position: true, mcp: true,
+		keyRule: slugValue(), keyDoc: "The MCP server's (or REST API's) slug.", siteField: "mcpServers", mcp: true,
 		summary: "Federates an MCP server or REST API on an MCP site, under a namespace, with optional per-site overrides."},
 	{typeName: "site_registered_client", segment: "registered-clients", keyAttr: "registered_client", keyInput: "registeredClient",
 		keyRule: slugValue(), keyDoc: "The registered client's slug.", siteField: "registeredClients",
@@ -107,8 +110,6 @@ var (
 // attachmentState: what one attachment looks like on the site (found = it is there).
 type attachmentState struct {
 	found         bool
-	position      int64
-	count         int  // attachments of this kind on the site (ordered kinds)
 	tooOld        bool // the site view lacks a field this provider reads (a dashboard older than the provider)
 	policy        string
 	namespace     string
@@ -156,9 +157,9 @@ type siteEnvelope struct {
 // find: the attachment named key on the site.
 func (k attachmentKind) find(v siteAttachmentsView, key string) attachmentState {
 	inList := func(list []siteRef) attachmentState {
-		for i, e := range list {
+		for _, e := range list {
 			if e.Slug == key {
-				return attachmentState{found: true, position: int64(i), count: len(list)}
+				return attachmentState{found: true}
 			}
 		}
 		return attachmentState{}
@@ -173,13 +174,13 @@ func (k attachmentKind) find(v siteAttachmentsView, key string) attachmentState 
 	case "site_registered_client":
 		return inList(v.RegisteredClients)
 	case "site_mcp_server":
-		for i, e := range v.MCPServers {
+		for _, e := range v.MCPServers {
 			if e.Slug == key {
 				if e.AttachmentEnabled == nil {
 					// `enabled` is the effective switch (the server's too): never read it as the attachment's.
 					return attachmentState{found: true, tooOld: true}
 				}
-				return attachmentState{found: true, position: int64(i), count: len(v.MCPServers), namespace: e.Namespace,
+				return attachmentState{found: true, namespace: e.Namespace,
 					enabled: *e.AttachmentEnabled, filter: e.ToolFilterOverride, requiredScope: e.RequiredScopeOverride}
 			}
 		}
@@ -218,15 +219,6 @@ func (r *siteAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequ
 			MarkdownDescription: "The site's slug. Changing it moves the attachment (detach, then attach to the new site)."},
 		k.keyAttr: schema.StringAttribute{Required: true, PlanModifiers: replace, Validators: []validator.String{k.keyRule},
 			MarkdownDescription: k.keyDoc + " Changing it replaces the attachment."},
-	}
-	if k.position {
-		attrs["position"] = schema.Int64Attribute{Optional: true, Computed: true, Validators: []validator.Int64{int64Range{0, 1000}},
-			PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
-			MarkdownDescription: "0-based place among the site's attachments of this kind (sign-in button / display / federation " +
-				"order); the others shift. Not set: added last, and Terraform leaves the order alone (the attribute then shows the " +
-				"current place). Give positioned siblings distinct positions and chain them with `depends_on` in ascending order " +
-				"(AuthProxy places each one when it is attached, so the order of the attaches decides). A position past the end, " +
-				"or left by removing a sibling below it, stays as written while the attachment is last."}
 	}
 	if k.policy {
 		attrs["policy"] = schema.StringAttribute{Required: true, Validators: []validator.String{slugValue()},
@@ -298,8 +290,8 @@ func (r *siteAttachmentResource) ModifyPlan(ctx context.Context, req resource.Mo
 	}
 }
 
-// siteLocks serialises this provider's attaches and detaches per site: AuthProxy's read-then-write attach / detach
-// (positions, the last-identity-provider guard) are not atomic, and Terraform applies resources in parallel.
+// siteLocks serialises this provider's attaches and detaches per site: an AuthProxy older than the race-safe attach /
+// detach (the last-identity-provider guard) checks then writes, and Terraform applies resources in parallel.
 var siteLocks sync.Map // "<org>/<site>" → *sync.Mutex
 
 func lockSite(org, site string) func() {
@@ -307,6 +299,16 @@ func lockSite(org, site string) func() {
 	mu := m.(*sync.Mutex)
 	mu.Lock()
 	return mu.Unlock
+}
+
+// attachedThisRun: the attachments this provider process created. A destroy of an instance with the same key, in the
+// same apply, is the old half of a create_before_destroy replacement (`-replace`, a taint) or a move to a new address
+// without a `moved` block: the new instance owns the attachment now, so the old one doesn't detach it (a built-in
+// identity provider would otherwise be adopted, then detached).
+var attachedThisRun sync.Map // "<type>|<org>/<site>/<key>" → struct{}
+
+func (r *siteAttachmentResource) runKey(org, site, key string) string {
+	return r.kind.typeName + "|" + org + "/" + site + "/" + key
 }
 
 const errTooOld = "The site view has no attachmentEnabled for MCP servers: the AuthProxy dashboard is older than this provider " +
@@ -322,7 +324,6 @@ func (r *siteAttachmentResource) readSite(ctx context.Context, org, site string)
 // attachmentValues: the attributes of a plan or state (the ones a kind doesn't have stay null).
 type attachmentValues struct {
 	org, site, key string
-	position       types.Int64
 	policy         string
 	namespace      types.String
 	enabled        types.Bool
@@ -342,9 +343,6 @@ func (r *siteAttachmentResource) values(ctx context.Context, src getter) (attach
 	diags.Append(src.GetAttribute(ctx, path.Root("site"), &site)...)
 	diags.Append(src.GetAttribute(ctx, path.Root(r.kind.keyAttr), &key)...)
 	v.org, v.site, v.key = org.ValueString(), site.ValueString(), key.ValueString()
-	if r.kind.position {
-		diags.Append(src.GetAttribute(ctx, path.Root("position"), &v.position)...)
-	}
 	if r.kind.policy {
 		var p types.String
 		diags.Append(src.GetAttribute(ctx, path.Root("policy"), &p)...)
@@ -361,13 +359,9 @@ func (r *siteAttachmentResource) values(ctx context.Context, src getter) (attach
 
 // body: the attach input. Every setting the configuration manages is sent (attach keeps an omitted one): the
 // overrides as null when not set, so removing one from the configuration clears it.
-func (r *siteAttachmentResource) body(ctx context.Context, v attachmentValues, configured types.Int64) map[string]any {
+func (r *siteAttachmentResource) body(v attachmentValues) map[string]any {
+	// Never a position: a new attachment goes last, an existing one keeps its place.
 	b := map[string]any{r.kind.keyInput: v.key}
-	// The position only when the configuration sets it: an unset one is the current place, and re-sending it on an
-	// unrelated change would undo a move made since.
-	if r.kind.position && !configured.IsNull() && !configured.IsUnknown() {
-		b["position"] = configured.ValueInt64()
-	}
 	if r.kind.policy {
 		b["policy"] = v.policy
 	}
@@ -390,13 +384,9 @@ func (r *siteAttachmentResource) body(ctx context.Context, v attachmentValues, c
 	return b
 }
 
-// setFromSite writes what AuthProxy holds into a state; `position` only when readPosition (after an attach, a
-// configured position stays as planned: a sibling's attach in the same apply may shift it, and the next refresh reads it).
-func (r *siteAttachmentResource) setFromSite(ctx context.Context, st *tfsdk.State, s attachmentState, readPosition bool) diag.Diagnostics {
+// setFromSite writes what AuthProxy holds into a state.
+func (r *siteAttachmentResource) setFromSite(ctx context.Context, st *tfsdk.State, s attachmentState) diag.Diagnostics {
 	var diags diag.Diagnostics
-	if r.kind.position && readPosition {
-		diags.Append(st.SetAttribute(ctx, path.Root("position"), s.position)...)
-	}
 	if r.kind.policy {
 		diags.Append(st.SetAttribute(ctx, path.Root("policy"), s.policy)...)
 	}
@@ -430,14 +420,10 @@ func (r *siteAttachmentResource) action(org, site, verb string) string {
 	return client.Path(append(append([]string{"api", org, "sites", site}, strings.Split(r.kind.segment, "/")...), verb)...)
 }
 
-func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, config *tfsdk.Config, st *tfsdk.State, diags *diag.Diagnostics, what string) {
+func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, st *tfsdk.State, diags *diag.Diagnostics, what string) {
 	v, d := r.values(ctx, plan)
 	if diags.Append(d...); diags.HasError() {
 		return
-	}
-	configured := types.Int64Null()
-	if r.kind.position {
-		diags.Append(config.GetAttribute(ctx, path.Root("position"), &configured)...)
 	}
 	defer lockSite(v.org, v.site)()
 	if what == "create" {
@@ -452,12 +438,13 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, c
 		if r.kind.find(current, v.key).found && !builtIn {
 			diags.AddError("Already attached",
 				fmt.Sprintf("%q is already attached to site %q (%s). Import it to manage it with Terraform: terraform import "+
-					"<address> %s/%s/%s", v.key, v.site, r.kind.keyAttr, v.org, v.site, v.key))
+					"<address> %s/%s/%s. A `-replace` (or taint) of an attachment with create_before_destroy also lands here: "+
+					"replace it without create_before_destroy.", v.key, v.site, r.kind.keyAttr, v.org, v.site, v.key))
 			return
 		}
 	}
 	var out siteEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "attach"), nil, r.body(ctx, v, configured), &out); err != nil {
+	if err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "attach"), nil, r.body(v), &out); err != nil {
 		addError(diags, "Could not "+what+" the attachment", err)
 		return
 	}
@@ -470,26 +457,24 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, c
 		diags.AddError("Could not "+what+" the attachment", errTooOld)
 		return
 	}
-	// The plan's values, then what AuthProxy assigned (the namespace) or normalised; the position stays as planned (a
-	// later attach of a sibling may shift it: the next refresh reads it).
+	// The plan's values, then what AuthProxy assigned (the namespace) or normalised.
 	st.Raw = plan.Raw.Copy()
 	diags.Append(st.SetAttribute(ctx, path.Root("id"), v.org+"/"+v.site+"/"+v.key)...)
-	// The position: as planned when known (configured, or the current place kept from state); read when the plan
-	// left it unknown (a new attachment without one).
-	diags.Append(r.setFromSite(ctx, st, found, v.position.IsUnknown())...)
+	diags.Append(r.setFromSite(ctx, st, found)...)
 }
 
 func (r *siteAttachmentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
-	r.attach(ctx, &req.Plan, &req.Config, &resp.State, &resp.Diagnostics, "create")
+	r.attach(ctx, &req.Plan, &resp.State, &resp.Diagnostics, "create")
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	v, _ := r.values(ctx, req.Plan)
+	attachedThisRun.Store(r.runKey(v.org, v.site, v.key), struct{}{})
 	resp.Diagnostics.Append(r.setIdentity(ctx, resp.Identity, v.org, v.site, v.key)...)
 }
 
 func (r *siteAttachmentResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	r.attach(ctx, &req.Plan, &req.Config, &resp.State, &resp.Diagnostics, "update")
+	r.attach(ctx, &req.Plan, &resp.State, &resp.Diagnostics, "update")
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -524,13 +509,7 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 		resp.Diagnostics.AddError("Could not read the attachment", errTooOld)
 		return
 	}
-	// A position that can't be met keeps its configured value while the attachment sits where that position puts it,
-	// at min(position, count-1): last (past the end, or a sibling removed below it). Anything else is drift.
-	if prior := v.position; r.kind.position && !prior.IsNull() && !prior.IsUnknown() &&
-		found.position == min(prior.ValueInt64(), int64(found.count-1)) {
-		found.position = prior.ValueInt64()
-	}
-	resp.Diagnostics.Append(r.setFromSite(ctx, &resp.State, found, true)...)
+	resp.Diagnostics.Append(r.setFromSite(ctx, &resp.State, found)...)
 	resp.Diagnostics.Append(r.setIdentity(ctx, resp.Identity, v.org, v.site, v.key)...)
 }
 
@@ -538,6 +517,9 @@ func (r *siteAttachmentResource) Delete(ctx context.Context, req resource.Delete
 	v, d := r.values(ctx, req.State)
 	if resp.Diagnostics.Append(d...); resp.Diagnostics.HasError() {
 		return
+	}
+	if _, replaced := attachedThisRun.Load(r.runKey(v.org, v.site, v.key)); replaced {
+		return // its replacement attached it in this apply and keeps it
 	}
 	unlock := lockSite(v.org, v.site)
 	err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "detach"), nil, map[string]any{r.kind.keyInput: v.key}, nil)

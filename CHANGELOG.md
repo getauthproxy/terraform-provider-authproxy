@@ -24,7 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   host unannounced; import by id or identity.
 - The seven site attachments (`authproxy_site_identity_provider`, `_access_policy`, `_service_account`, `_mcp_server`,
   `_registered_client`, `_rate_limit_policy`, `_tool_rate_limit_policy`): `<organization>/<site>/<key>` ids, settings
-  changed in place by attaching again, `position` only when set, a detach outside Terraform re-attached, the last identity
+  changed in place by attaching again, no `position` (order is display only: set it in the dashboard), a detach
+  outside Terraform re-attached, the last identity
   provider of a web site left in place on destroy; import by id or identity.
 - `authproxy_registered_client`: public and confidential OAuth clients (redirect URIs, grants), the generated secret
   never stored; a type change replaces the client; import by id or identity.

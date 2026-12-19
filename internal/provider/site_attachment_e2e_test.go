@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 )
@@ -187,60 +188,46 @@ resource "authproxy_site_registered_client" "app" {
 	}
 }
 
-func idpAttachConfig(site, position string) string {
+func idpAttachConfig(site string) string {
 	return fmt.Sprintf(`
 resource "authproxy_site_identity_provider" "microsoft" {
   site              = %q
-  identity_provider = "microsoft"%s
+  identity_provider = "microsoft"
 }
-`, site, position)
+`, site)
 }
 
-func TestEndToEndSiteIdentityProviderPosition(t *testing.T) {
+// No position (ADR-067 §16 "Attachment order"): an attachment made by Terraform goes last and never moves the site's
+// existing ones, a reorder in the dashboard is no change, and the attach never sends a position.
+func TestEndToEndAnAttachmentGoesLastAndTheOrderIsLeftToTheDashboard(t *testing.T) {
 	h := newHarness(t)
 	site := h.newSite("web", "web") // google, github
 	dir := t.TempDir()
-	h.apply(dir, idpAttachConfig(site, "\n  position = 0"))
-	if _, b := h.lastRequest("POST"); b["identityProvider"] != "microsoft" || b["position"] != float64(0) {
+	h.apply(dir, idpAttachConfig(site))
+	if _, b := h.lastRequest("POST"); b["identityProvider"] != "microsoft" || b["position"] != nil {
 		t.Fatalf("attach: %v", b)
 	}
-	if got := strings.Join(slugsOf(h.siteView(site), "identityProviders"), ","); got != "microsoft,google,github" {
-		t.Fatalf("order: %s", got)
+	if got := strings.Join(slugsOf(h.siteView(site), "identityProviders"), ","); got != "google,github,microsoft" {
+		t.Fatalf("added last, the others in place: %s", got)
 	}
 	h.noChanges(dir, "after create")
 
-	// Moved outside Terraform: the plan moves it back, in place.
-	h.mustCall(http.MethodPost, h.path("sites/"+site+"/identity-providers/attach"), map[string]any{"identityProvider": "google", "position": 0})
-	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 2 || !strings.Contains(flat(out), "position = 1 -> 0") ||
-		!strings.Contains(out, "updated in-place") {
-		t.Fatalf("want the position back (%d):\n%s", code, out)
-	}
-	h.apply(dir, idpAttachConfig(site, "\n  position = 0"))
-	if got := strings.Join(slugsOf(h.siteView(site), "identityProviders"), ","); got != "microsoft,google,github" {
-		t.Fatalf("order: %s", got)
-	}
-
-	// Without a position, Terraform leaves the order alone: removing it is no change, and neither is a move outside.
-	writeConfig(t, dir, idpAttachConfig(site, ""))
-	h.noChanges(dir, "after removing the position")
-	h.mustCall(http.MethodPost, h.path("sites/"+site+"/identity-providers/attach"), map[string]any{"identityProvider": "microsoft", "position": 2})
-	h.noChanges(dir, "after a move with no position configured")
-	if raw, _ := os.ReadFile(filepath.Join(dir, "terraform.tfstate")); !strings.Contains(string(raw), `"position": 0`) {
+	// Reordered in the dashboard: no change for Terraform, and nothing in state holds an order.
+	h.mustCall(http.MethodPost, h.path("sites/"+site+"/identity-providers/attach"), map[string]any{"identityProvider": "microsoft", "position": 0})
+	h.noChanges(dir, "after a reorder in the dashboard")
+	if raw, _ := os.ReadFile(filepath.Join(dir, "terraform.tfstate")); strings.Contains(string(raw), `"position"`) {
 		t.Fatalf("state:\n%s", raw)
 	}
-	h.tf(dir, "apply", "-auto-approve", "-input=false", "-refresh-only")
-	if raw, _ := os.ReadFile(filepath.Join(dir, "terraform.tfstate")); !strings.Contains(string(raw), `"position": 2`) {
-		t.Fatalf("the current place is shown:\n%s", raw)
-	}
 
-	// Import with a position configured: the first read takes it from the site.
-	imp := t.TempDir()
-	writeConfig(t, imp, idpAttachConfig(site, "\n  position = 2"))
-	if code, out := h.tf(imp, "import", "-input=false", "authproxy_site_identity_provider.microsoft", h.org+"/"+site+"/microsoft"); code != 0 {
-		t.Fatalf("import (%d):\n%s", code, out)
+	// A configuration that still sets `position` is refused at plan time (the attribute is gone).
+	bad := t.TempDir()
+	writeConfig(t, bad, strings.Replace(idpAttachConfig(site), `"microsoft"
+}`, `"microsoft"
+  position          = 0
+}`, 1))
+	if code, out := h.tf(bad, "plan", "-input=false"); code == 0 || !strings.Contains(flat(out), "position") {
+		t.Fatalf("want an unsupported-argument error (%d):\n%s", code, out)
 	}
-	h.noChanges(imp, "after import")
-	h.tf(imp, "state", "rm", "authproxy_site_identity_provider.microsoft")
 
 	if code, out := h.tf(dir, "destroy", "-auto-approve", "-input=false"); code != 0 {
 		t.Fatalf("destroy (%d):\n%s", code, out)
@@ -279,7 +266,7 @@ func TestEndToEndSiteAccessPolicyAttachment(t *testing.T) {
 	h := newHarness(t)
 	site := h.newSite("web", "web") // its own <site>-access policy
 	dir := t.TempDir()
-	config := func(position string) string {
+	config := func() string {
 		return fmt.Sprintf(`
 resource "authproxy_access_policy" "staff" {
   slug  = "tf-att-staff"
@@ -289,20 +276,15 @@ resource "authproxy_access_policy" "staff" {
 
 resource "authproxy_site_access_policy" "staff" {
   site          = %q
-  access_policy = authproxy_access_policy.staff.slug%s
+  access_policy = authproxy_access_policy.staff.slug
 }
-`, site, position)
+`, site)
 	}
-	h.apply(dir, config(""))
+	h.apply(dir, config())
 	if got := strings.Join(slugsOf(h.siteView(site), "accessPolicies"), ","); got != site+"-access,tf-att-staff" {
 		t.Fatalf("added last: %s", got)
 	}
 	h.noChanges(dir, "after create")
-	h.apply(dir, config("\n  position = 0"))
-	if got := strings.Join(slugsOf(h.siteView(site), "accessPolicies"), ","); got != "tf-att-staff,"+site+"-access" {
-		t.Fatalf("moved first: %s", got)
-	}
-	h.noChanges(dir, "after the move")
 
 	// The site deleted outside Terraform: its attachments are gone with it (re-created against a missing site fails).
 	h.deleteOutside("sites", site)
@@ -486,7 +468,7 @@ func TestEndToEndSiteMCPServerAttachment(t *testing.T) {
 		t.Fatalf("re-attach: %v", b)
 	}
 	if _, sent := b["position"]; sent {
-		t.Fatalf("an unset position is never re-sent (it would undo a move): %v", b)
+		t.Fatalf("an attach never sends a position (it would undo a reorder in the dashboard): %v", b)
 	}
 	h.noChanges(dir, "with every setting")
 
@@ -580,12 +562,6 @@ resource "authproxy_site_rate_limit_policy" "s" {
   policy = "p"
 }
 
-resource "authproxy_site_identity_provider" "i" {
-  site              = "a-site"
-  identity_provider = "google"
-  position          = 1001
-}
-
 resource "authproxy_site_mcp_server" "m" {
   site       = "a-site"
   mcp_server = "wiki"
@@ -594,7 +570,7 @@ resource "authproxy_site_mcp_server" "m" {
 `)
 	code, out := h.tf(dir, "plan", "-input=false")
 	f := flat(out)
-	for _, want := range []string{"github__create_issue", `"everyone"`, "1001", `"Wiki"`} {
+	for _, want := range []string{"github__create_issue", `"everyone"`, `"Wiki"`} {
 		if code == 0 || !strings.Contains(f, want) {
 			t.Fatalf("want %s refused (%d):\n%s", want, code, out)
 		}
@@ -620,53 +596,9 @@ resource "authproxy_site_service_account" "x" {
 	}
 }
 
-// Positioned siblings chained with depends_on in ascending order converge in one apply (the site's own policy, which
-// a new site has, ends up after them).
-func TestEndToEndChainedPositionsConvergeInOneApply(t *testing.T) {
-	h := newHarness(t)
-	site := h.newSite("web", "web")
-	dir := t.TempDir()
-	cfg := ""
-	prev := ""
-	for i, name := range []string{"a", "b", "c"} {
-		dep := ""
-		if prev != "" {
-			dep = "\n  depends_on = [authproxy_site_access_policy." + prev + "]"
-		}
-		cfg += fmt.Sprintf(`
-resource "authproxy_access_policy" "%[1]s" {
-  slug  = "tf-att-%[1]s"
-  name  = "%[1]s"
-  rules = { domains = ["%[1]s.example.com"] }
-}
-
-resource "authproxy_site_access_policy" "%[1]s" {
-  site          = %[2]q
-  access_policy = authproxy_access_policy.%[1]s.slug
-  position      = %[3]d%[4]s
-}
-`, name, site, i, dep)
-		prev = name
-	}
-	h.apply(dir, cfg)
-	if got := strings.Join(slugsOf(h.siteView(site), "accessPolicies"), ","); got != "tf-att-a,tf-att-b,tf-att-c,"+site+"-access" {
-		t.Fatalf("order: %s", got)
-	}
-	h.noChanges(dir, "after one apply")
-}
-
-func mcpServersConfig(site string, positions map[string]int) string {
+func mcpServersConfig(site string, names ...string) string {
 	out := ""
-	prev := ""
-	for _, name := range []string{"a", "b", "c"} {
-		pos, ok := positions[name]
-		if !ok {
-			continue
-		}
-		dep := ""
-		if prev != "" {
-			dep = "\n  depends_on = [authproxy_site_mcp_server." + prev + "]"
-		}
+	for _, name := range names {
 		out += fmt.Sprintf(`
 resource "authproxy_mcp_server" "%[1]s" {
   slug = "tf-att-%[1]s"
@@ -677,34 +609,32 @@ resource "authproxy_mcp_server" "%[1]s" {
 resource "authproxy_site_mcp_server" "%[1]s" {
   site       = %[2]q
   mcp_server = authproxy_mcp_server.%[1]s.slug
-  position   = %[3]d%[4]s
 }
-`, name, site, pos, dep)
-		prev = name
+`, name, site)
 	}
 	return out
 }
 
-// MCP servers in federation order; removing the middle one without renumbering, and a position past the end, plan clean.
-func TestEndToEndMCPServerPositionsThatCannotBeMetStayAsWritten(t *testing.T) {
+// Siblings attached in parallel converge in one apply; removing one, or reordering them in the dashboard, plans clean
+// for the others (the two loops of positions: a gap left by a removed sibling, siblings racing for places).
+func TestEndToEndSiblingAttachmentsConvergeWhateverTheOrder(t *testing.T) {
 	h := newHarness(t)
 	site := h.newSite("mcp", "mcp")
 	dir := t.TempDir()
-	h.apply(dir, mcpServersConfig(site, map[string]int{"a": 0, "b": 1, "c": 2}))
-	if got := strings.Join(slugsOf(h.siteView(site), "mcpServers"), ","); got != "tf-att-a,tf-att-b,tf-att-c" {
-		t.Fatalf("order: %s", got)
+	h.apply(dir, mcpServersConfig(site, "a", "b", "c", "d"))
+	got := slugsOf(h.siteView(site), "mcpServers")
+	sort.Strings(got)
+	if strings.Join(got, ",") != "tf-att-a,tf-att-b,tf-att-c,tf-att-d" {
+		t.Fatalf("attached: %v", got)
 	}
 	h.noChanges(dir, "after one apply")
-	h.apply(dir, mcpServersConfig(site, map[string]int{"a": 0, "c": 2})) // c stays 2 with 2 servers
-	h.noChanges(dir, "after removing the middle one")
-	if got := strings.Join(slugsOf(h.siteView(site), "mcpServers"), ","); got != "tf-att-a,tf-att-c" {
-		t.Fatalf("order: %s", got)
+	h.apply(dir, mcpServersConfig(site, "a", "c", "d"))
+	h.noChanges(dir, "after removing one")
+	h.mustCall(http.MethodPost, h.path("sites/"+site+"/mcp-servers/attach"), map[string]any{"mcpServer": "tf-att-d", "position": 0})
+	h.noChanges(dir, "after a reorder in the dashboard")
+	if got := strings.Join(slugsOf(h.siteView(site), "mcpServers"), ","); !strings.HasPrefix(got, "tf-att-d,") {
+		t.Fatalf("the dashboard's order is kept: %s", got)
 	}
-
-	other := h.newSite("mcp", "mcp2")
-	dir2 := t.TempDir()
-	h.apply(dir2, strings.ReplaceAll(mcpServersConfig(other, map[string]int{"a": 5}), "tf-att-a", "tf-att-x"))
-	h.noChanges(dir2, "with a position past the end")
 }
 
 // Destroying both identity providers of a web site: the detaches don't run at once (the server's last-provider guard
@@ -814,6 +744,51 @@ resource "authproxy_site_identity_provider" "login" {
 		t.Fatalf("only the new provider: %s", got)
 	}
 	h.noChanges(dir, "after the replacement")
+}
+
+// `-replace` of an attachment with create_before_destroy: a built-in identity provider is adopted by the new instance
+// and the old one's destroy doesn't detach it; any other attachment is refused as already attached, with the way out.
+func TestEndToEndReplacingAnAttachmentWithCreateBeforeDestroy(t *testing.T) {
+	h := newHarness(t)
+	site := h.newSite("web", "web") // google, github
+	dir := t.TempDir()
+	h.apply(dir, fmt.Sprintf(`
+resource "authproxy_site_identity_provider" "google" {
+  site              = %[1]q
+  identity_provider = "google"
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "authproxy_access_policy" "staff" {
+  slug  = "tf-att-staff"
+  name  = "Staff"
+  rules = { domains = ["example.com"] }
+}
+
+resource "authproxy_site_access_policy" "staff" {
+  site          = %[1]q
+  access_policy = authproxy_access_policy.staff.slug
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+`, site))
+	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false", "-replace=authproxy_site_identity_provider.google"); code != 0 {
+		t.Fatalf("replace (%d):\n%s", code, out)
+	}
+	if got := strings.Join(slugsOf(h.siteView(site), "identityProviders"), ","); !strings.Contains(got, "google") {
+		t.Fatalf("the replacement keeps google: %s", got)
+	}
+	h.noChanges(dir, "after the replacement")
+	code, out := h.tf(dir, "apply", "-auto-approve", "-input=false", "-replace=authproxy_site_access_policy.staff")
+	if code == 0 || !strings.Contains(flat(out), "Already attached") || !strings.Contains(flat(out), "without create_before_destroy") {
+		t.Fatalf("want Already attached with the way out (%d):\n%s", code, out)
+	}
+	if got := strings.Join(slugsOf(h.siteView(site), "accessPolicies"), ","); !strings.Contains(got, "tf-att-staff") {
+		t.Fatalf("still attached: %s", got)
+	}
 }
 
 // A dashboard older than the provider (no attachmentEnabled) is an error, never the effective switch read as the

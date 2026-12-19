@@ -125,8 +125,9 @@ func TestEndToEndRegistryResourcesSnapshotIsCurrent(t *testing.T) {
 	}
 }
 
-// Each attachment kind matches its x-resources entry: the key, where sites_get shows it, whether the attach takes a
-// position, and the attach / detach operations (sites_attach_<x> at sites/<site>/<segment>/attach).
+// Each attachment kind matches its x-resources entry: the key, where sites_get shows it, and the attach / detach
+// operations (sites_attach_<x> at sites/<site>/<segment>/attach). The entry's `position` describes the API; the
+// provider doesn't manage it (ADR-067 §16 "Attachment order"), so it isn't compared.
 func TestAttachmentKindsMatchTheRegistry(t *testing.T) {
 	byType := map[string]attachmentKind{}
 	for _, k := range attachmentKinds {
@@ -139,7 +140,7 @@ func TestAttachmentKindsMatchTheRegistry(t *testing.T) {
 			continue
 		}
 		suffix := strings.TrimPrefix(a.Type, "site_")
-		if len(a.Key) != 1 || a.Key[0] != k.keyInput || a.SiteField != k.siteField || (a.Position != "") != k.position ||
+		if len(a.Key) != 1 || a.Key[0] != k.keyInput || a.SiteField != k.siteField ||
 			a.Attach != "sites_attach_"+suffix || a.Detach != "sites_detach_"+suffix {
 			t.Errorf("%s: registry %+v, kind %+v", a.Type, a, k)
 		}

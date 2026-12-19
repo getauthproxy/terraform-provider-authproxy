@@ -35,7 +35,6 @@ resource "authproxy_site_tool_rate_limit_policy" "wiki" {
 resource "authproxy_site_identity_provider" "github" {
   site              = "agents"
   identity_provider = "github"
-  position          = 0
 
   # Replacing a site's only provider: attach the new one before detaching the old.
   lifecycle {
