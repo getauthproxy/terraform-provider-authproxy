@@ -524,11 +524,11 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 			return
 		}
 	}
-	// url: the configured one; else AuthProxy's (the spec's first server, the tunnel address), kept while nothing that
-	// decides it changes.
+	// url: the configured one; else AuthProxy's (the spec's first server, taken on create only; the tunnel address), kept
+	// while the tunnel doesn't change.
 	if cfg.URL.IsNull() {
 		switch {
-		case creating, !plan.Tunnel.Equal(state.Tunnel), !plan.SpecURL.Equal(state.SpecURL) || !plan.SpecDocument.Equal(state.SpecDocument):
+		case creating, !plan.Tunnel.Equal(state.Tunnel):
 			plan.URL = types.StringUnknown()
 		default:
 			plan.URL = state.URL
@@ -573,14 +573,14 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	}
 }
 
-// urlMoved: whether the apply moves the server to another origin (a new URL's host, or to or from its tunnel). An unknown
-// URL counts when the tunnel or spec changes it.
+// urlMoved: whether the apply moves the server to another origin (a new URL's host, or to or from its tunnel; a path
+// change on the tunnel keeps its origin).
 func (r *mcpServerResource) urlMoved(plan, state *mcpServerModel) bool {
 	if !plan.Tunnel.Equal(state.Tunnel) && (plan.Tunnel.IsNull() || state.Tunnel.IsNull()) {
 		return true
 	}
 	if plan.URL.IsUnknown() {
-		return !plan.SpecURL.Equal(state.SpecURL) || !plan.SpecDocument.Equal(state.SpecDocument)
+		return false
 	}
 	return originOf(plan.URL.ValueString()) != originOf(state.URL.ValueString())
 }

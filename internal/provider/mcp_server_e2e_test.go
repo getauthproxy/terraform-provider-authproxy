@@ -240,6 +240,29 @@ func TestEndToEndMCPServerOpenAPI(t *testing.T) {
 	noChanges(t, h, dir, "after the new spec")
 }
 
+// A new spec keeps the base URL (AuthProxy takes the spec's server on create only), so it is no move to another host:
+// AuthProxy's identity default needs no restating.
+func TestEndToEndMCPServerOpenAPISpecChangeKeepsURL(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	hcl := func(title string) string {
+		return "\n  kind = \"openapi\"\n  spec_document = jsonencode({ openapi = \"3.0.3\", info = { title = \"" + title + "\", version = \"1\" }, " +
+			"servers = [{ url = \"https://api.example.com\" }], paths = { \"/pages\" = { get = { operationId = \"list_pages\", " +
+			"responses = { \"200\" = { description = \"ok\" } } } } } })"
+	}
+	h.apply(dir, mcpConfig(hcl("Wiki")))
+	if st := readState(t, dir); !strings.Contains(st, `"identity_headers": true`) {
+		t.Fatalf("state: AuthProxy's identity default:\n%s", st)
+	}
+	writeConfig(t, dir, mcpConfig(hcl("Wiki v2")))
+	code, out := h.tf(dir, "plan", "-input=false")
+	if code != 0 || strings.Contains(flat(out), "url") && strings.Contains(flat(out), "known after apply") {
+		t.Fatalf("a spec change plans no new url (%d):\n%s", code, out)
+	}
+	h.apply(dir, mcpConfig(hcl("Wiki v2")))
+	noChanges(t, h, dir, "after the new spec")
+}
+
 // Token exchange: the target block round-trips, and goes with auth_type token_exchange.
 func TestEndToEndMCPServerTokenExchange(t *testing.T) {
 	h := newHarness(t)
