@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -549,6 +550,10 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 	case len(parts) == 3 && r.Method == http.MethodGet:
 		reply(200, map[string]any{"identityProviders": []any{}})
 	case len(parts) == 3 && r.Method == http.MethodPost:
+		if d, ok := body["displayName"].(string); ok && utf16Len(d) > 60 {
+			reply(400, map[string]any{"message": "displayName: String must contain at most 60 character(s)", "code": "validation_error"})
+			return
+		}
 		slug := str(body["slug"], strings.ToLower(strings.ReplaceAll(body["name"].(string), " ", "-")))
 		groups := []any{"groups"}
 		if g, ok := body["groupsClaim"].([]any); ok && len(g) > 0 {
@@ -584,6 +589,22 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 		case http.MethodGet:
 			reply(200, map[string]any{"identityProvider": view})
 		case http.MethodPatch:
+			// As the update schema: displayName takes 60 characters at most (the create copies a name of up to 100).
+			if d, ok := body["displayName"].(string); ok && utf16Len(d) > 60 {
+				reply(400, map[string]any{"message": "displayName: String must contain at most 60 character(s)", "code": "validation_error"})
+				return
+			}
+			// As idJagIssuerProblem: the ID-JAG issuer is on the login issuer's origin.
+			if j, ok := body["idJagIssuer"].(string); ok {
+				iss, _ := body["issuer"].(string)
+				if iss == "" {
+					iss = oidc["issuer"].(string)
+				}
+				if u, err := url.Parse(iss); err != nil || j != u.Scheme+"://"+u.Host {
+					reply(400, map[string]any{"message": "The ID-JAG issuer must be on the login issuer's origin."})
+					return
+				}
+			}
 			// As identity-providers.ts: the issuer is stored without trailing slashes, a new issuer needs the secret
 			// (assertSecretsFollowEndpoints), and redirectUri follows redirect.
 			if iss, ok := body["issuer"].(string); ok && iss != "" {

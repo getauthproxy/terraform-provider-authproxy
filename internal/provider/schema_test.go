@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -15,5 +16,44 @@ func TestSecretAttributesAreWriteOnlyAndSensitive(t *testing.T) {
 	a, ok := resp.Schema.Attributes["client_secret_wo"].(schema.StringAttribute)
 	if !ok || !a.WriteOnly || !a.Sensitive || a.Computed {
 		t.Fatalf("client_secret_wo: %+v", a)
+	}
+}
+
+// Every attribute is documented; only the secret is write-only or sensitive; what AuthProxy assigns is computed only;
+// organization and slug replace the provider.
+func TestIdentityProviderSchemaShape(t *testing.T) {
+	resp := &resource.SchemaResponse{}
+	newIdentityProviderResource().Schema(context.Background(), resource.SchemaRequest{}, resp)
+	computedOnly := map[string]bool{"id": true, "identity_provider_id": true, "redirect_uri": true,
+		"backchannel_logout_uri": true, "post_logout_redirect_uri": true}
+	for name, a := range resp.Schema.Attributes {
+		if a.GetMarkdownDescription() == "" {
+			t.Errorf("%s: no description", name)
+		}
+		if (a.IsWriteOnly() || a.IsSensitive()) != (name == "client_secret_wo") {
+			t.Errorf("%s: write-only %v, sensitive %v", name, a.IsWriteOnly(), a.IsSensitive())
+		}
+		if computedOnly[name] && (!a.IsComputed() || a.IsOptional() || a.IsRequired()) {
+			t.Errorf("%s: must be computed only", name)
+		}
+		delete(computedOnly, name)
+	}
+	if len(computedOnly) != 0 {
+		t.Errorf("missing: %v", computedOnly)
+	}
+	for _, name := range []string{"organization", "slug"} {
+		a := resp.Schema.Attributes[name].(schema.StringAttribute)
+		replaces := false
+		for _, m := range a.PlanModifiers {
+			if strings.Contains(m.Description(context.Background()), "destroy and recreate") {
+				replaces = true
+			}
+		}
+		if !replaces {
+			t.Errorf("%s: a change must replace the provider", name)
+		}
+	}
+	if v := resp.Schema.Attributes["client_secret_wo_version"]; v.IsWriteOnly() || !v.IsOptional() {
+		t.Errorf("client_secret_wo_version: a plain optional number, kept in state")
 	}
 }

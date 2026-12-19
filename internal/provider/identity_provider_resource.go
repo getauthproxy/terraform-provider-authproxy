@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -120,10 +121,10 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				MarkdownDescription: "`<organization>/<slug>`, also the import id."},
 			"organization": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: replace,
 				Validators:          []validator.String{slugValue()},
-				MarkdownDescription: "The organization's slug; the provider's `organization` when not set. Changing it replaces the provider."},
+				MarkdownDescription: "The organization's slug; the provider's `organization` when not set. Changing it replaces the provider, which changes the URIs to register at the IdP."},
 			"slug": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: replace,
 				Validators:          []validator.String{slugValue(), notBuiltInIdP()},
-				MarkdownDescription: "Its slug in the organization; made from `name` when not set. `google`, `github` and `microsoft` are reserved. Changing it replaces the provider."},
+				MarkdownDescription: "Its slug in the organization; made from `name` when not set. `google`, `github` and `microsoft` are reserved. Changing it replaces the provider, which changes the URIs to register at the IdP."},
 			"name": schema.StringAttribute{Required: true, Validators: []validator.String{trimmedText(1, 100)},
 				MarkdownDescription: "Name in the dashboard."},
 			"description": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""),
@@ -142,7 +143,7 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				MarkdownDescription: "Scopes requested, separated by single spaces; must include `openid`. `openid email profile` when not set."},
 			"display_name": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keep,
 				Validators:          []validator.String{trimmedText(1, 60)},
-				MarkdownDescription: "The sign-in button's label; the provider's `name` when created without one. Removing it from the configuration keeps the current label."},
+				MarkdownDescription: "The sign-in button's label (60 characters at most); the provider's `name` when created without one. Sent only when set here; removing it from the configuration keeps the current label."},
 			"email_claim": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("email"), Validators: claim,
 				MarkdownDescription: "Claim holding the email (`email`)."},
 			"name_claim": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("name"), Validators: claim,
@@ -150,7 +151,7 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			"sub_claim": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("sub"), Validators: claim,
 				MarkdownDescription: "Claim holding the stable user id (`sub`)."},
 			"groups_claim": schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true,
-				Validators:          []validator.List{eachString{rule: matches(noControlRE, "1-256 characters without control characters"), min: 1, max: 4}},
+				Validators:          []validator.List{eachString{rule: claimSegment(), min: 1, max: 4}},
 				Default:             listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{types.StringValue("groups")})),
 				MarkdownDescription: "Path of the claim listing the user's groups, for group rules (`[\"groups\"]`)."},
 			"use_userinfo": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -202,6 +203,19 @@ func (r *identityProviderResource) ModifyPlan(ctx context.Context, req resource.
 	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("redirect"), &current)...)
 	if !planned.IsUnknown() && !planned.IsNull() && planned.ValueString() != current.ValueString() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("redirect_uri"), types.StringUnknown())...)
+	}
+	// A new issuer sends client_secret_wo with it (AuthProxy refuses a new issuer without the secret), even when its
+	// version didn't change: say so, so a secret entered for the old IdP isn't sent to the new one unnoticed.
+	var plannedIssuer, currentIssuer types.String
+	var plannedVersion, currentVersion types.Int64
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("issuer"), &plannedIssuer)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("issuer"), &currentIssuer)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("client_secret_wo_version"), &plannedVersion)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("client_secret_wo_version"), &currentVersion)...)
+	if !plannedIssuer.IsUnknown() && !sameIssuer(plannedIssuer.ValueString(), currentIssuer.ValueString()) && plannedVersion.Equal(currentVersion) {
+		resp.Diagnostics.AddAttributeWarning(path.Root("issuer"), "The issuer changes: client_secret_wo is sent with it",
+			"AuthProxy needs the client secret again with a new issuer, so this apply sends the configured client_secret_wo to "+
+				plannedIssuer.ValueString()+". Make sure it is the secret registered there; bump client_secret_wo_version too to make the rotation explicit.")
 	}
 }
 
@@ -256,8 +270,10 @@ func (m *identityProviderModel) needsUpdateAfterCreate() bool {
 
 // updateBody is identity_providers_update's input: every managed field, so a field removed from the configuration goes
 // back to its default (the API keeps an omitted field). The secret only when given (a rotation); the ID-JAG fields are
-// refused only when they change, so sending them unchanged is fine for members.
-func (m *identityProviderModel) updateBody(secret string) map[string]any {
+// refused only when they change, so sending them unchanged is fine for members. `displayName` only when the
+// configuration sets it: the create copies `name` (100 characters at most) into it, while the update takes 60 at most,
+// so sending back a long copied label would refuse every update of that provider.
+func (m *identityProviderModel) updateBody(secret string, displayNameInConfig bool) map[string]any {
 	b := map[string]any{
 		"name":                     m.Name.ValueString(),
 		"description":              m.Description.ValueString(),
@@ -280,7 +296,7 @@ func (m *identityProviderModel) updateBody(secret string) map[string]any {
 	} else {
 		b["idJagIssuer"] = m.IDJagIssuer.ValueString()
 	}
-	if !m.DisplayName.IsUnknown() && !m.DisplayName.IsNull() {
+	if displayNameInConfig && !m.DisplayName.IsUnknown() && !m.DisplayName.IsNull() {
 		b["displayName"] = m.DisplayName.ValueString()
 	}
 	if !m.Redirect.IsUnknown() && !m.Redirect.IsNull() {
@@ -344,11 +360,23 @@ func (r *identityProviderResource) path(org string, slug ...string) string {
 	return client.Path(append([]string{"api", org, "identity-providers"}, slug...)...)
 }
 
+// configured: whether the configuration sets attribute `name` (not null; unknown counts as set).
+func configured(ctx context.Context, config tfsdkGetter, name string, diags *diag.Diagnostics) bool {
+	var v attr.Value
+	diags.Append(config.GetAttribute(ctx, path.Root(name), &v)...)
+	return v != nil && !v.IsNull()
+}
+
+type tfsdkGetter interface {
+	GetAttribute(context.Context, path.Path, any) diag.Diagnostics
+}
+
 func (r *identityProviderResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
 	var plan identityProviderModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
 	var secret types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("client_secret_wo"), &secret)...)
+	displayNameInConfig := configured(ctx, req.Config, "display_name", &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -360,9 +388,18 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 	}
 	slug := out.IdentityProvider.Slug
 	if plan.needsUpdateAfterCreate() {
-		if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.updateBody(""), &out); err != nil {
-			addError(&resp.Diagnostics, "Created the identity provider, but could not apply its other settings", err)
-			// It exists: it goes into state, and the error taints it, so the next apply replaces it.
+		if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.updateBody("", displayNameInConfig), &out); err != nil {
+			// Settings the create doesn't take were refused (an ID-JAG field by a member, a refused ID-JAG issuer, …).
+			// Kept in state, the provider would be tainted and replaced by every apply, each time with a new id (so a
+			// new redirect_uri), and refused again: delete it instead, and leave nothing in state.
+			delErr := r.data.client.Do(ctx, http.MethodDelete, r.path(org, slug), url.Values{"confirm": {slug}}, nil, nil)
+			if delErr != nil && !client.IsNotFound(delErr) {
+				addError(&resp.Diagnostics, "Created the identity provider, but could not apply its other settings; deleting it failed too: "+
+					"delete "+org+"/"+slug+" in the dashboard, or import it", err)
+				return
+			}
+			addError(&resp.Diagnostics, "Could not apply the identity provider's settings (it was created, then deleted)", err)
+			return
 		}
 	}
 	version := plan.ClientSecretWOVersion
@@ -415,9 +452,13 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("client_secret_wo"), &s)...)
 		secret = s.ValueString()
 	}
+	displayNameInConfig := configured(ctx, req.Config, "display_name", &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
 	var out identityProviderEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.updateBody(secret), &out); err != nil {
+	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.updateBody(secret, displayNameInConfig), &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the identity provider", err)
 		return
 	}

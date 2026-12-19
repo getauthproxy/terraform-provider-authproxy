@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -221,5 +222,114 @@ func TestEndToEndIdentityProviderImportRefusesBuiltIns(t *testing.T) {
 		if code == 0 || !strings.Contains(out, "Built-in provider") {
 			t.Fatalf("want the built-in refusal (%d):\n%s", code, out)
 		}
+	}
+}
+
+// The create copies a name of up to 100 characters into displayName, while the update takes 60 at most: an update of a
+// provider with a long name and no display_name must not send the copied label back.
+func TestEndToEndIdentityProviderLongNameWithoutDisplayNameUpdates(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	long := strings.Repeat("Acme corporate single sign-on ", 3)[:89] // 89 characters, over the update's 60
+	cfg := func(extra string) string {
+		return strings.Replace(idpConfig(extra, "s3cret", 0), `name             = "Okta"`, `name             = "`+long+`"`, 1)
+	}
+	h.apply(dir, cfg(""))
+	h.apply(dir, cfg("\n  use_userinfo = true"))
+	if _, b := h.api.lastRequest("PATCH"); b["useUserinfo"] != true {
+		t.Fatalf("update: %v", b)
+	} else if _, sent := b["displayName"]; sent {
+		t.Fatalf("displayName sent though the configuration doesn't set it: %v", b)
+	}
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 0 {
+		t.Fatalf("no changes expected (%d):\n%s", code, out)
+	}
+	// Set in the configuration, it is sent.
+	h.apply(dir, cfg("\n  use_userinfo = true\n  display_name = \"Acme SSO\""))
+	if _, b := h.api.lastRequest("PATCH"); b["displayName"] != "Acme SSO" {
+		t.Fatalf("display_name set: %v", b)
+	}
+}
+
+// Settings the create doesn't take, refused by the follow-up update: the new provider is deleted and nothing goes to
+// state, so the next apply doesn't replace a tainted provider (with a new redirect_uri) again and again.
+func TestEndToEndIdentityProviderRefusedFollowUpUpdateLeavesNothing(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	writeConfig(t, dir, idpConfig("\n  id_jag = true\n  id_jag_issuer = \"https://other.example\"", "s3cret", 0))
+	code, out := h.tf(dir, "apply", "-auto-approve", "-input=false")
+	if flat := strings.Join(strings.Fields(out), " "); code == 0 || !strings.Contains(flat, "login issuer's origin") || !strings.Contains(flat, "created, then deleted") {
+		t.Fatalf("want the refusal (%d):\n%s", code, out)
+	}
+	if del, _ := h.api.lastRequest("DELETE"); !strings.HasPrefix(del, "DELETE /api/acme/identity-providers/okta?confirm=okta") {
+		t.Fatalf("the new provider must be deleted: %q", del)
+	}
+	h.api.mu.Lock()
+	left := len(h.api.idps)
+	h.api.mu.Unlock()
+	if left != 0 {
+		t.Fatal("an identity provider was left behind")
+	}
+	if _, out := h.tf(dir, "state", "list"); strings.Contains(out, "authproxy_identity_provider.okta") {
+		t.Fatalf("nothing must be in state:\n%s", out)
+	}
+}
+
+func TestEndToEndIdentityProviderIssuerChangeWarns(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, idpConfig("", "s3cret", 1))
+	writeConfig(t, dir, strings.Replace(idpConfig("", "s3cret", 1), "https://acme.okta.com", "https://login.acme.com", 1))
+	code, out := h.tf(dir, "plan", "-input=false")
+	if flat := strings.Join(strings.Fields(out), " "); code != 0 || !strings.Contains(flat, "The issuer changes: client_secret_wo is sent with it") {
+		t.Fatalf("want the warning (%d):\n%s", code, out)
+	}
+	// With a new version too, the rotation is explicit: no warning.
+	writeConfig(t, dir, strings.Replace(idpConfig("", "s3cret", 2), "https://acme.okta.com", "https://login.acme.com", 1))
+	if _, out := h.tf(dir, "plan", "-input=false"); strings.Contains(out, "The issuer changes") {
+		t.Fatalf("no warning with a version bump:\n%s", out)
+	}
+}
+
+func TestEndToEndIdentityProviderDeletedOutsideIsCreatedAgain(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, idpConfig("\n  description = \"Staff\"", "s3cret", 0))
+	h.api.mu.Lock()
+	delete(h.api.idps, "okta")
+	h.api.mu.Unlock()
+	code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false")
+	if code != 2 || !strings.Contains(out, "will be created") {
+		t.Fatalf("want a create (%d):\n%s", code, out)
+	}
+	h.apply(dir, idpConfig("\n  description = \"Staff\"", "s3cret", 0))
+	if _, b := h.api.lastRequest("POST"); b["clientSecret"] != "s3cret" {
+		t.Fatalf("the re-create sends the secret: %v", b)
+	}
+	// Removing the description clears it.
+	h.apply(dir, idpConfig("", "s3cret", 0))
+	if _, b := h.api.lastRequest("PATCH"); b["description"] != "" {
+		t.Fatalf("description cleared: %v", b)
+	}
+	if raw, _ := os.ReadFile(filepath.Join(dir, "terraform.tfstate")); !strings.Contains(string(raw), `"description": "",`) {
+		t.Fatalf("state:\n%s", raw)
+	}
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 0 {
+		t.Fatalf("no changes expected (%d):\n%s", code, out)
+	}
+}
+
+// A groups_claim element known only at apply: the plan passes the element count, the apply sends the value.
+func TestEndToEndIdentityProviderGroupsClaimFromAnotherResource(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	cfg := idpConfig("\n  groups_claim = [terraform_data.claim.output]", "s3cret", 0) + `
+resource "terraform_data" "claim" {
+  input = "roles"
+}
+`
+	h.apply(dir, cfg)
+	if _, b := h.api.lastRequest("POST"); fmt.Sprint(b["groupsClaim"]) != "[roles]" {
+		t.Fatalf("create: %v", b)
 	}
 }
