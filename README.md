@@ -154,6 +154,23 @@ resource "authproxy_access_policy" "engineering" {
 - Outputs: `allows_everyone`, `warnings` (AuthProxy's warnings about the rule).
 - A change applies to every site the policy is attached to. A policy still attached can't be deleted (`in_use`).
 
+### `authproxy_rate_limit_policy`
+
+```hcl
+resource "authproxy_rate_limit_policy" "api" {
+  name                = "API callers"
+  requests_per_minute = 60
+  requests_per_day    = 10000
+}
+```
+
+- Up to five limits: `requests_per_minute`, `_hour`, `_day`, `_week`, `_month`; at least one (checked at plan time,
+  with AuthProxy's upper bounds). A limit removed from the configuration is removed from the policy.
+- A change applies to every site, tool rule and service account using it. A policy still in use can't be deleted
+  (AuthProxy answers `in_use`): remove it there first.
+- Use it with `authproxy_service_account.rate_limit_policy`; site and tool attachments come with the attachment
+  resources.
+
 ## Development
 
 Go (the version in `go.mod`; `GOTOOLCHAIN=auto` fetches it). `make test` runs the unit tests and the end-to-end
