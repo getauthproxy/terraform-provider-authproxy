@@ -27,10 +27,14 @@ type fakeAPI struct {
 	token    string
 	// orgHidden: the sign-in can't see the organization (another environment, profile or a removed membership).
 	orgHidden bool
+	idps      map[string]map[string]any // slug → view
+	secrets   []string                  // every clientSecret received, in order
+	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
+	inUse map[string]bool
 }
 
 func newFakeAPI() *fakeAPI {
-	return &fakeAPI{accounts: map[string]map[string]any{}, token: "ap_at_e2e"}
+	return &fakeAPI{accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, inUse: map[string]bool{}, token: "ap_at_e2e"}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -47,6 +51,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if !f.orgHidden && len(parts) >= 3 && parts[0] == "api" && parts[1] == "acme" && parts[2] == "identity-providers" {
+		f.identityProviders(w, r, parts, body)
+		return
+	}
 	if f.orgHidden || len(parts) < 3 || parts[0] != "api" || parts[1] != "acme" || parts[2] != "service-accounts" {
 		w.WriteHeader(404)
 		_, _ = io.WriteString(w, `{"message":"Organization not found","code":"not_found"}`)
@@ -519,5 +527,96 @@ func TestEndToEndChangingTheProvidersOrganizationReplaces(t *testing.T) {
 	code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false")
 	if code != 2 || !strings.Contains(out, "must be replaced") || !strings.Contains(out, `"acme" -> "other"`) {
 		t.Fatalf("want a replacement (%d):\n%s", code, out)
+	}
+}
+
+// identityProviders behaves like the dashboard's identity_providers_* for the fields the provider manages.
+func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, parts []string, body map[string]any) {
+	reply := func(status int, v any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	str := func(v any, dflt string) string {
+		if s, ok := v.(string); ok && s != "" {
+			return s
+		}
+		return dflt
+	}
+	if sec, ok := body["clientSecret"].(string); ok && sec != "" {
+		f.secrets = append(f.secrets, sec)
+	}
+	switch {
+	case len(parts) == 3 && r.Method == http.MethodGet:
+		reply(200, map[string]any{"identityProviders": []any{}})
+	case len(parts) == 3 && r.Method == http.MethodPost:
+		slug := str(body["slug"], strings.ToLower(strings.ReplaceAll(body["name"].(string), " ", "-")))
+		groups := []any{"groups"}
+		if g, ok := body["groupsClaim"].([]any); ok && len(g) > 0 {
+			groups = g
+		}
+		oidc := map[string]any{
+			"issuer": body["issuer"], "clientId": body["clientId"], "scopes": str(body["scopes"], "openid email profile"),
+			"displayName": str(body["displayName"], body["name"].(string)), "emailClaim": str(body["emailClaim"], "email"),
+			"nameClaim": str(body["nameClaim"], "name"), "subClaim": str(body["subClaim"], "sub"),
+			"assumeEmailVerified": body["assumeEmailVerified"] == true, "groupsClaim": groups,
+			"useUserinfo": body["useUserinfo"] == true, "redirect": "per_idp", "backchannelLogout": false, "rpLogout": false,
+			"idJag": false, "idJagAssumeEmailVerified": false,
+		}
+		var desc any
+		if d := str(body["description"], ""); d != "" {
+			desc = d
+		}
+		view := map[string]any{"id": "idp_" + slug, "slug": slug, "name": body["name"], "description": desc, "kind": "oidc",
+			"builtIn": false, "oidc": oidc, "secretConfigured": true,
+			"redirectUri":           "https://authproxy.app/_auth/callback/oidc/idp_" + slug,
+			"backchannelLogoutUri":  "https://authproxy.app/_auth/backchannel-logout/idp_" + slug,
+			"postLogoutRedirectUri": "https://authproxy.app/_auth/logged-out"}
+		f.idps[slug] = view
+		reply(200, map[string]any{"success": true, "identityProvider": view})
+	case len(parts) == 4:
+		view, ok := f.idps[parts[3]]
+		if !ok {
+			reply(404, map[string]any{"message": "Identity provider not found", "code": "not_found"})
+			return
+		}
+		oidc := view["oidc"].(map[string]any)
+		switch r.Method {
+		case http.MethodGet:
+			reply(200, map[string]any{"identityProvider": view})
+		case http.MethodPatch:
+			for k, v := range body {
+				switch k {
+				case "name":
+					view["name"] = v
+				case "description":
+					if v == "" {
+						v = nil
+					}
+					view["description"] = v
+				case "clientSecret":
+				default:
+					if s, isStr := v.(string); isStr && s == "" {
+						continue // omitted keeps, as the API's optionalText
+					}
+					if k == "idJagIssuer" && v == nil {
+						delete(oidc, k)
+						continue
+					}
+					oidc[k] = v
+				}
+			}
+			reply(200, map[string]any{"success": true, "identityProvider": view})
+		case http.MethodDelete:
+			if r.URL.Query().Get("confirm") != parts[3] {
+				reply(400, map[string]any{"message": "confirm doesn't name the target", "code": "confirmation_mismatch"})
+				return
+			}
+			if f.inUse[parts[3]] {
+				reply(409, map[string]any{"message": "Still attached to 1 site (blog): detach it first", "code": "in_use"})
+				return
+			}
+			delete(f.idps, parts[3])
+			reply(200, map[string]any{"success": true})
+		}
 	}
 }

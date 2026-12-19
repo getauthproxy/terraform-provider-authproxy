@@ -2,14 +2,10 @@ package provider
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/url"
-	"strings"
 
-	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
-	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -45,11 +41,6 @@ type serviceAccountModel struct {
 	Scopes           types.String `tfsdk:"scopes"`
 	RateLimitPolicy  types.String `tfsdk:"rate_limit_policy"`
 	ServiceAccountID types.String `tfsdk:"service_account_id"`
-}
-
-type entityIdentityModel struct {
-	Organization types.String `tfsdk:"organization"`
-	Slug         types.String `tfsdk:"slug"`
 }
 
 // serviceAccountView is the part of the API's view the resource reads.
@@ -132,69 +123,18 @@ func (r *serviceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 }
 
 func (r *serviceAccountResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
-	resp.IdentitySchema = identityschema.Schema{
-		Attributes: map[string]identityschema.Attribute{
-			"organization": identityschema.StringAttribute{RequiredForImport: true},
-			"slug":         identityschema.StringAttribute{RequiredForImport: true},
-		},
-	}
+	resp.IdentitySchema = entityIdentitySchema()
 }
 
 func (r *serviceAccountResource) Configure(_ context.Context, req resource.ConfigureRequest, resp *resource.ConfigureResponse) {
-	if req.ProviderData == nil {
-		return
+	if data := configureData(req, resp); data != nil {
+		r.data = data
 	}
-	data, ok := req.ProviderData.(*providerData)
-	if !ok {
-		resp.Diagnostics.AddError("Unexpected provider data", fmt.Sprintf("got %T", req.ProviderData))
-		return
-	}
-	r.data = data
 }
 
-// ModifyPlan fills `organization` from the provider when the resource doesn't set it, so a missing organization fails
-// the plan, and a change of the provider's organization replaces the account (as the Google provider does for
-// `project`) instead of being ignored.
+// ModifyPlan: see planOrganization.
 func (r *serviceAccountResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	if req.Plan.Raw.IsNull() || r.data == nil {
-		return
-	}
-	var configured types.String
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("organization"), &configured)...)
-	if resp.Diagnostics.HasError() || configured.IsUnknown() || (!configured.IsNull() && configured.ValueString() != "") {
-		return
-	}
-	if r.data.organization == "" {
-		resp.Diagnostics.AddAttributeError(path.Root("organization"), "No organization",
-			"Set `organization` on the resource or on the provider (or AUTHPROXY_ORGANIZATION).")
-		return
-	}
-	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("organization"), r.data.organization)...)
-	if req.State.Raw.IsNull() {
-		return
-	}
-	var current types.String
-	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("organization"), &current)...)
-	if current.ValueString() != r.data.organization {
-		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("organization"))
-		for _, computed := range []string{"id", "service_account_id"} {
-			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(computed), types.StringUnknown())...)
-		}
-	}
-}
-
-// goneOrError decides what a 404 on one account means. AuthProxy answers 404 both for a missing account and for an
-// organization the sign-in can't see (another environment or profile, a removed membership): only the first is "gone".
-func (r *serviceAccountResource) goneOrError(ctx context.Context, org string, notFound error) error {
-	err := r.data.client.Do(ctx, http.MethodGet, client.Path("api", org, "service-accounts"), nil, nil, nil)
-	if err == nil {
-		return nil
-	}
-	if client.IsNotFound(err) {
-		return fmt.Errorf("AuthProxy can't find the organization %q for this sign-in (wrong environment or profile, or "+
-			"you are no longer a member): %w. Nothing was changed in state", org, notFound)
-	}
-	return err
+	planOrganization(ctx, r.data, req, resp, "service_account_id")
 }
 
 // createBody is service_accounts_create's input.
@@ -269,9 +209,7 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 	}
 	plan.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentityModel{
-		Organization: types.StringValue(org), Slug: types.StringValue(out.ServiceAccount.Slug),
-	})...)
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.ServiceAccount.Slug))...)
 }
 
 func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -284,7 +222,7 @@ func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 	var out serviceAccountEnvelope
 	err := r.data.client.Do(ctx, http.MethodGet, client.Path("api", org, "service-accounts", slug), nil, nil, &out)
 	if client.IsNotFound(err) {
-		if orgErr := r.goneOrError(ctx, org, err); orgErr != nil {
+		if orgErr := goneOrError(ctx, r.data.client, org, "service-accounts", err); orgErr != nil {
 			addError(&resp.Diagnostics, "Could not read the service account", orgErr)
 			return
 		}
@@ -297,9 +235,7 @@ func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 	state.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentityModel{
-		Organization: types.StringValue(org), Slug: types.StringValue(out.ServiceAccount.Slug),
-	})...)
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.ServiceAccount.Slug))...)
 }
 
 func (r *serviceAccountResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -316,9 +252,7 @@ func (r *serviceAccountResource) Update(ctx context.Context, req resource.Update
 	}
 	plan.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentityModel{
-		Organization: types.StringValue(org), Slug: types.StringValue(slug),
-	})...)
+	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
 func (r *serviceAccountResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -332,7 +266,7 @@ func (r *serviceAccountResource) Delete(ctx context.Context, req resource.Delete
 	err := r.data.client.Do(ctx, http.MethodDelete, client.Path("api", org, "service-accounts", slug), url.Values{"confirm": {slug}}, nil, nil)
 	if client.IsNotFound(err) {
 		// Already gone counts as deleted, but only when the organization itself is visible to this sign-in.
-		err = r.goneOrError(ctx, org, err)
+		err = goneOrError(ctx, r.data.client, org, "service-accounts", err)
 	}
 	if err != nil {
 		addError(&resp.Diagnostics, "Could not delete the service account", err)
@@ -341,30 +275,5 @@ func (r *serviceAccountResource) Delete(ctx context.Context, req resource.Delete
 
 // ImportState takes `<organization>/<slug>` or an identity block.
 func (r *serviceAccountResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
-	var org, slug string
-	if req.ID != "" {
-		parts := strings.Split(req.ID, "/")
-		if len(parts) != 2 || parts[0] == "" || parts[1] == "" {
-			resp.Diagnostics.AddError("Invalid import id", fmt.Sprintf("Expected <organization>/<slug>, got %q.", req.ID))
-			return
-		}
-		org, slug = parts[0], parts[1]
-	} else {
-		var id entityIdentityModel
-		resp.Diagnostics.Append(req.Identity.Get(ctx, &id)...)
-		if resp.Diagnostics.HasError() {
-			return
-		}
-		org, slug = id.Organization.ValueString(), id.Slug.ValueString()
-	}
-	if !slugRE.MatchString(org) || !slugRE.MatchString(slug) {
-		resp.Diagnostics.AddError("Invalid import id", fmt.Sprintf("%q and %q must be slugs.", org, slug))
-		return
-	}
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("organization"), org)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("slug"), slug)...)
-	resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("id"), org+"/"+slug)...)
-	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentityModel{
-		Organization: types.StringValue(org), Slug: types.StringValue(slug),
-	})...)
+	importEntity(ctx, req, resp)
 }

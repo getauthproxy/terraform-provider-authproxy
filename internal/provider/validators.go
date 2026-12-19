@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -74,6 +75,81 @@ func slugValue() stringRule {
 		check: func(v string) string {
 			if !slugRE.MatchString(v) {
 				return "must be lowercase letters, digits and hyphens, starting and ending with a letter or digit (63 at most)"
+			}
+			return ""
+		},
+	}
+}
+
+// httpsURL: an https:// URL with no surrounding spaces.
+func httpsURL() stringRule {
+	return stringRule{
+		desc: "an https:// URL",
+		check: func(v string) string {
+			u, err := url.Parse(v)
+			if strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || len(v) > 512 {
+				return "must be an https:// URL (512 characters at most)"
+			}
+			return ""
+		},
+	}
+}
+
+var claimRE = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,128}$`)
+
+// claimName: an OIDC claim name, as the API accepts it.
+func claimName() stringRule {
+	return stringRule{
+		desc: "a claim name",
+		check: func(v string) string {
+			if !claimRE.MatchString(v) {
+				return "must be 1-128 of letters, digits and _ . : / -"
+			}
+			return ""
+		},
+	}
+}
+
+// oidcScopes: scopes separated by single spaces, including openid, at most 512 characters.
+func oidcScopes() stringRule {
+	return stringRule{
+		desc: "OIDC scopes including openid",
+		check: func(v string) string {
+			if len(v) > 512 || !scopesRE.MatchString(v) {
+				return "must be scopes separated by single spaces (512 characters at most)"
+			}
+			for _, s := range strings.Fields(v) {
+				if s == "openid" {
+					return ""
+				}
+			}
+			return "must include \"openid\""
+		},
+	}
+}
+
+// oneOf: one of the given values.
+func oneOf(values ...string) stringRule {
+	return stringRule{
+		desc: "one of " + strings.Join(values, ", "),
+		check: func(v string) string {
+			for _, ok := range values {
+				if v == ok {
+					return ""
+				}
+			}
+			return "must be one of " + strings.Join(values, ", ")
+		},
+	}
+}
+
+// notBuiltInIdP: google, github and microsoft are reserved for the built-in providers.
+func notBuiltInIdP() stringRule {
+	return stringRule{
+		desc: "not a built-in provider's slug",
+		check: func(v string) string {
+			if builtInIdPs[v] {
+				return "is reserved for a built-in provider (attach the built-in to sites instead)"
 			}
 			return ""
 		},
