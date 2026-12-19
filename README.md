@@ -256,7 +256,8 @@ resource "authproxy_site_rate_limit_policy" "callers" {
 - `-replace` (or a taint) of an attachment that has `create_before_destroy`: the new instance attaches the same key
   before the old one is destroyed. A built-in identity provider is adopted and stays (the old instance doesn't detach
   what its replacement holds); anything else fails as "Already attached": replace it without `create_before_destroy`.
-- The provider attaches and detaches one at a time per site (older AuthProxy versions check, then write).
+- The provider attaches and detaches one at a time per site (older AuthProxy versions check, then write). The lock is
+  per provider process: two provider aliases on one organization don't share it (current AuthProxy is race-safe anyway).
 - Permissions: every attach and detach needs `dashboard:write` and the `sites:edit` permission (owners, admins,
   members); a viewer's plan works, its apply is refused.
 
