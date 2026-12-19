@@ -27,6 +27,12 @@ resource "authproxy_identity_provider" "okta" {
 
   scopes             = "openid email profile groups"
   backchannel_logout = true
+
+  # Optional: outbound token exchange (on-behalf-of tokens for backends and MCP servers). Leave the block out to
+  # manage token exchange in the dashboard instead: Terraform then never touches it.
+  token_exchange = {
+    retain_user_tokens = true
+  }
 }
 
 output "register_at_okta" {

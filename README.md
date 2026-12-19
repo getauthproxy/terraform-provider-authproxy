@@ -109,9 +109,17 @@ resource "authproxy_identity_provider" "okta" {
   AuthProxy's id for the provider, so changing `slug` or `organization` (a replacement) changes them: register the new
   URIs at the IdP.
 - Changing `issuer` or `client_id` drops every stored IdP grant (users sign in again).
-- Outbound token exchange (`tokenExchange`, ADR-033) isn't managed yet: whatever is set stays as it is. An issuer
-  change that would need the token-exchange secret again (a separate exchange client) is refused by AuthProxy and
-  can't be repaired from Terraform until token exchange is managed: change it in the dashboard.
+- Outbound token exchange (ADR-033) is the optional `token_exchange` block: `retain_user_tokens`, `token_endpoint` (on
+  the issuer's origin), a separate `client_id` with `client_auth`, and its secret as the write-only
+  `exchange_client_secret_wo` + `exchange_client_secret_wo_version`. **Without the block, token exchange is not
+  managed**: nothing is sent, the server's settings never show as drift, and removing the block later stops managing
+  it without resetting anything (the plan warns). With the block, the whole block is applied on every change.
+- The exchange secret is sent when the block is first applied (create, import, newly managed), when its version or
+  `client_id` changes, and when `issuer` changes; the plan refuses a separate client without its secret then, and a
+  secret without a separate client. Turning `retain_user_tokens` off deletes users' stored IdP tokens, and AuthProxy
+  refuses it (`in_use`) while backends or MCP servers exchange them.
+- With the block absent, an issuer change that needs the exchange secret again (a separate exchange client set in the
+  dashboard) is refused by AuthProxy: add the block, with the secret, in the same change.
 - After an import, state has no `client_secret_wo_version`: the first apply sets it and sends the secret once.
 - A provider still attached to a site can't be deleted (AuthProxy answers `in_use`): detach it first.
 

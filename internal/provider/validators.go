@@ -260,3 +260,14 @@ func ruleString(trimmed bool) stringRule {
 		return ""
 	}}
 }
+
+// httpsURL: an absolute https:// URL, without leading or trailing whitespace (AuthProxy trims it).
+func httpsURL() stringRule {
+	return stringRule{desc: "an https:// URL", check: func(v string) string {
+		u, err := url.Parse(v)
+		if strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || !strings.HasPrefix(v, "https://") {
+			return "must be an https:// URL"
+		}
+		return ""
+	}}
+}
