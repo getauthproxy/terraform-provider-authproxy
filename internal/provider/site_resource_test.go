@@ -53,9 +53,15 @@ func TestSiteWritesAreOrderedAndOnlyWhatChanged(t *testing.T) {
 		t.Fatalf("no change, no write: %v", segments(got))
 	}
 	plan, cur := everythingChanged()
-	want := []string{"type", "tunnel", "session", "client-registration", "identity-assertion", "access-requests", "id-jag", "mcp-apps", "enabled"}
+	// Turned off: first (the site stops serving before anything changes); turned on: last.
+	want := []string{"enabled", "type", "tunnel", "session", "client-registration", "identity-assertion", "access-requests", "id-jag", "mcp-apps"}
 	if got := segments(r.writes(plan, cur)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("order:\n got %v\nwant %v", got, want)
+	}
+	plan.Enabled, cur.Enabled = types.BoolValue(true), types.BoolValue(false)
+	want = append(want[1:], "enabled")
+	if got := segments(r.writes(plan, cur)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("order (turned on):\n got %v\nwant %v", got, want)
 	}
 	// One setting: one write, with the whole group (a session write sends all four fields; attributeMaxAge null).
 	plan = baseSite()

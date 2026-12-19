@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 )
@@ -150,6 +151,10 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 				refuse(400, "local_backend", msg)
 				return
 			}
+			if siteType == "web" && fakeHasPath(backend) {
+				refuse(400, "invalid", "Backend URL must be an origin (no path)")
+				return
+			}
 			settings["backendUrl"] = backend
 		}
 		if _, taken := f.siteMap[slug]; taken {
@@ -185,6 +190,10 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		case http.MethodGet:
 			reply(200, map[string]any{"site": s.view(f.servers, f.oldSiteViews)})
 		case http.MethodDelete:
+			if f.member {
+				refuse(403, "forbidden", "Your role can't delete sites")
+				return
+			}
 			if c := r.URL.Query().Get("confirm"); c != "" && !strings.EqualFold(c, s.name) {
 				refuse(400, "confirmation_mismatch", "confirm must be the site's name")
 				return
@@ -420,6 +429,11 @@ func fakeTunnelView(active bool, hint string) map[string]any {
 	return map[string]any{"active": active, "status": "never_connected", "localUrlHint": h}
 }
 
+func fakeHasPath(u string) bool {
+	parsed, err := url.Parse(u)
+	return err == nil && parsed.Path != "" && parsed.Path != "/"
+}
+
 func fakeBackendRefusal(u string) string {
 	switch {
 	case u == "":
@@ -437,9 +451,14 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 	switch action {
 	case "type":
 		t, _ := body["siteType"].(string)
+		// sites.ts applySiteTypeUpdate: a web site's backend must be an origin; leaving mcp clears MCP Apps (Code Mode
+		// stays as stored).
+		if u, _ := set["backendUrl"].(string); t == "web" && fakeHasPath(u) {
+			refuse(400, "invalid", "A web site's backend URL must not include a path. Change the backend URL to an origin first.")
+			return true
+		}
 		if t != "mcp" {
 			set["mcpApps"] = false
-			set["codeMode"] = "off"
 		}
 		if t == "web" {
 			set["idJag"] = false
@@ -449,6 +468,10 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 		u, _ := body["backendUrl"].(string)
 		if msg := fakeBackendRefusal(u); msg != "" {
 			refuse(400, "local_backend", msg)
+			return true
+		}
+		if s.siteType == "web" && fakeHasPath(u) {
+			refuse(400, "invalid", "Backend URL must be an origin (no path)")
 			return true
 		}
 		set["backendUrl"] = u
@@ -494,14 +517,31 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 			set["identityAssertionConfig"] = c
 		}
 	case "access-requests":
+		if f.member {
+			refuse(403, "forbidden", "Only owners and admins can change this")
+			return true
+		}
 		set["accessRequests"] = body["enabled"]
 	case "id-jag":
-		if body["enabled"] == true && s.siteType == "web" {
-			refuse(422, "wrong_site_type", "ID-JAG is for MCP and API sites")
+		if f.member {
+			refuse(403, "forbidden", "Only owners and admins can change this")
+			return true
+		}
+		// id-jag.ts applyIdJagUpdate: the switch first, then the type; off is always accepted.
+		if body["enabled"] == true && f.idJagOff {
+			refuse(409, "id_jag_disabled", "Enterprise-managed authorization (ID-JAG) is not available yet on this deployment.")
+			return true
+		}
+		if body["enabled"] == true && s.siteType != "mcp" && s.siteType != "api" {
+			refuse(400, "id_jag_not_api", "ID-JAG is for MCP and API sites")
 			return true
 		}
 		set["idJag"] = body["enabled"]
 	case "mcp-apps":
+		if f.member {
+			refuse(403, "forbidden", "Only owners and admins can change this")
+			return true
+		}
 		if body["mcpApps"] == true && s.siteType != "mcp" {
 			refuse(422, "not_mcp_site", "MCP Apps need an mcp site")
 			return true

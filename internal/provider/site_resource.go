@@ -26,12 +26,18 @@ import (
 
 // authproxy_site: sites_create, sites_get, sites_delete and the sites_update_* / sites_set_enabled writes (x-resources
 // `site`, key `slug`; ADR-067 §6). Every write is diff-driven against what AuthProxy holds (a fresh sites_get on
-// update, the create's answer on create), in a fixed order: the type first (it turns MCP Apps / ID-JAG off when it
-// leaves mcp / web), then the backend or the tunnel, session, client registration, identity assertion, the three
-// switches, and `enabled` last. Not here: backend authentication and Code Mode (they can depend on attachments, which
+// update, the create's answer on create), in a fixed order: `enabled` first when it turns the site off, the type (it turns
+// MCP Apps / ID-JAG off when it leaves mcp / web; to web, after the backend, which must then be an origin), the backend or
+// the tunnel, session, client registration, identity assertion, the three switches, and `enabled` last when it turns the
+// site on. A write refused right after the create deletes the new site (nothing is kept in state). Not here: backend authentication and Code Mode (they can depend on attachments, which
 // depend on the site), path rules and tool rules (ADR-067 §16, later PRs); attachments are their own resources.
 
-var backendURLRE = regexp.MustCompile(`^https?://[^\s]+$`)
+var (
+	backendURLRE = regexp.MustCompile(`^https?://[^\s]+$`)
+	// cimdHostRE: the server's cimdAllowedHostSchema (an exact host name with at least one dot and one letter, or @verified).
+	cimdHostRE = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$`)
+	letterRE   = regexp.MustCompile(`[a-z]`)
+)
 
 const (
 	defaultSessionDuration    = 86400
@@ -153,17 +159,20 @@ func (r *siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				MarkdownDescription: "The site's slug, also its subdomain. Changing it replaces the site (a new address; everyone " +
 					"signed in is signed out)."},
 			"name": schema.StringAttribute{Required: true, Validators: []validator.String{trimmedText(1, 100)},
-				MarkdownDescription: "Display name. AuthProxy has no rename operation: a change is a plan error (rename it in the " +
-					"dashboard, then here)."},
+				MarkdownDescription: "Display name, fixed at creation (AuthProxy has no rename): a change is a plan error, unless " +
+					"the slug or the organization changes too (which replaces the site)."},
 			"site_type": schema.StringAttribute{Optional: true, Computed: true, Validators: []validator.String{oneOf("web", "mcp", "api")},
 				MarkdownDescription: "`web` (people sign in in a browser), `mcp` (an MCP server: OAuth for MCP clients) or `api` " +
 					"(bearer tokens). Not set: `web`, or the template's type."},
-			"template": schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
+			"template": schema.StringAttribute{Optional: true, Computed: true,
 				Validators: []validator.String{oneOf("sample_app", "public_mcp", "openapi_petstore")},
-				MarkdownDescription: "A site that works with no backend of yours (`sample_app`, `public_mcp`, `openapi_petstore`); " +
-					"it decides the type and the backend. Changing it replaces the site."},
-			"template_option": schema.StringAttribute{Optional: true, PlanModifiers: []planmodifier.String{stringplanmodifier.RequiresReplace()},
-				Validators: []validator.String{trimmedText(1, 40)}, MarkdownDescription: "The template's option, if it has one."},
+				MarkdownDescription: "Create the site from a template that works with no backend of yours (`sample_app`, " +
+					"`public_mcp`, `openapi_petstore`); it decides the type and the backend. Used at create only: to move the site " +
+					"to your own backend later, remove `template` and set `backend_url` (an in-place change). A later change of " +
+					"`template` changes nothing (a warning says so); change the slug to start over from another template."},
+			"template_option": schema.StringAttribute{Optional: true, Computed: true,
+				Validators:          []validator.String{trimmedText(1, 40)},
+				MarkdownDescription: "The template's option, if it has one (`sample_app`: `web` or `api`). Used at create only."},
 			"backend_url": schema.StringAttribute{Optional: true, Computed: true,
 				Validators: []validator.String{matches(backendURLRE, "an http:// or https:// URL reachable from the internet")},
 				MarkdownDescription: "The backend AuthProxy forwards to, reachable from the internet (a local or private address is " +
@@ -187,12 +196,13 @@ func (r *siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 				"2592000; at least `session_duration`).", defaultSessionMaxLifetime),
 			"attribute_max_age": schema.Int64Attribute{Optional: true, Validators: []validator.Int64{int64Range{900, 604800}},
 				MarkdownDescription: "How long identity-provider attributes (groups, claims) are trusted before a new sign-in, in " +
-					"seconds (900-604800); not set: for the whole session."},
+					"seconds (900-604800); not set: AuthProxy's default, 8 hours."},
 			"cimd_enabled": flag("MCP / API sites: clients may register with a Client ID Metadata Document URL (default true).", true),
 			"dcr_enabled":  flag("MCP / API sites: Dynamic Client Registration (default true).", true),
 			"cimd_allowed_hosts": schema.SetAttribute{ElementType: types.StringType, Optional: true,
-				Validators:          []validator.Set{eachString{rule: lowerTrimmed(253), min: 1, max: 20, unique: true}},
-				MarkdownDescription: "Hosts a Client ID Metadata Document may come from (1-20); not set: any host."},
+				Validators: []validator.Set{eachString{rule: lowerTrimmed(253), min: 1, max: 20, unique: true}},
+				MarkdownDescription: "Hosts a Client ID Metadata Document may come from (1-20): exact host names such as " +
+					"`claude.ai`, or `@verified` (AuthProxy's verified clients); not set: any host."},
 			"mcp_apps": flag("MCP sites: MCP Apps (interactive views of the attached servers; default false; owners and admins).", false),
 			"id_jag":   flag("MCP / API sites: Enterprise-Managed Authorization (ID-JAG; default false; owners and admins).", false),
 			"access_requests": flag("People refused by the access policies may ask for access from the 403 page (default false; "+
@@ -203,7 +213,8 @@ func (r *siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 					"method": schema.StringAttribute{Required: true, Validators: []validator.String{oneOf("none", "signed_jwt")},
 						MarkdownDescription: "`signed_jwt` (a signed JWT per request, checked against the site's JWKS) or `none`."},
 					"header_name": schema.StringAttribute{Optional: true, Validators: []validator.String{matches(headerNameRE, "an HTTP header name")},
-						MarkdownDescription: "The header carrying the JWT; AuthProxy's default when not set."},
+						MarkdownDescription: "The header carrying the JWT; AuthProxy's default when not set. This and the fields " +
+							"below are for `signed_jwt` only."},
 					"audience": schema.StringAttribute{Optional: true, Validators: []validator.String{trimmedText(1, 512)},
 						MarkdownDescription: "The JWT's `aud`; the site's URL when not set."},
 					"ttl_seconds": schema.Int64Attribute{Optional: true, Validators: []validator.Int64{int64Range{30, 3600}},
@@ -256,6 +267,10 @@ func (r *siteResource) ValidateConfig(ctx context.Context, req resource.Validate
 		resp.Diagnostics.AddAttributeError(path.Root("backend_url"), "No backend",
 			"Set backend_url (your backend), template (a site that needs no backend) or tunnel (an app on your machine).")
 	}
+	if set(c.Template) && set(c.BackendURL) {
+		resp.Diagnostics.AddAttributeError(path.Root("template"), "A template site on your own backend",
+			"template is used at create only: to move a template site to your own backend, remove template and keep backend_url.")
+	}
 	if set(c.Template) && set(c.SiteType) {
 		resp.Diagnostics.AddAttributeError(path.Root("site_type"), "Type decided by the template",
 			"A template decides the site's type: leave site_type out.")
@@ -263,18 +278,34 @@ func (r *siteResource) ValidateConfig(ctx context.Context, req resource.Validate
 	if set(c.TemplateOption) && !set(c.Template) {
 		resp.Diagnostics.AddAttributeError(path.Root("template_option"), "No template", "template_option needs template.")
 	}
-	// The type rules AuthProxy applies, checked here so a create never stops half-way (a failed create is tainted, and a
-	// replacement deletes the site). A template's type is known at apply only: AuthProxy checks those.
-	if t := c.SiteType; !set(c.Template) && !t.IsUnknown() {
-		siteType := "web"
-		if !t.IsNull() {
-			siteType = t.ValueString()
+	// The rules AuthProxy applies, checked here so a create rarely stops half-way (a refused write after the create
+	// deletes the new site).
+	if siteType, ok := configuredSiteType(c); ok {
+		if known(c.BackendURL) && siteType == "web" && hasPath(c.BackendURL.ValueString()) {
+			resp.Diagnostics.AddAttributeError(path.Root("backend_url"), "A web site's backend is an origin",
+				"A web site's backend_url must be an origin, with no path (a path is for mcp and api sites).")
 		}
 		if known(c.McpApps) && c.McpApps.ValueBool() && siteType != "mcp" {
 			resp.Diagnostics.AddAttributeError(path.Root("mcp_apps"), "MCP Apps need an mcp site", "Set site_type = \"mcp\" or turn mcp_apps off.")
 		}
 		if known(c.IDJag) && c.IDJag.ValueBool() && siteType == "web" {
 			resp.Diagnostics.AddAttributeError(path.Root("id_jag"), "ID-JAG needs an mcp or api site", "Set site_type to \"mcp\" or \"api\", or turn id_jag off.")
+		}
+	}
+	if known(c.IdentityAssertion) && objString(c.IdentityAssertion, "method").ValueString() == "none" {
+		for _, k := range []string{"header_name", "audience", "ttl_seconds", "algorithm"} {
+			if !c.IdentityAssertion.Attributes()[k].IsNull() {
+				resp.Diagnostics.AddAttributeError(path.Root("identity_assertion").AtName(k), "Settings of a signed JWT",
+					k+" is for method = \"signed_jwt\": remove it, or set that method.")
+			}
+		}
+	}
+	if known(c.CimdAllowedHosts) {
+		for _, h := range setStrings(c.CimdAllowedHosts) {
+			if h != "@verified" && (!cimdHostRE.MatchString(h) || !letterRE.MatchString(h)) {
+				resp.Diagnostics.AddAttributeError(path.Root("cimd_allowed_hosts"), "Not a host name",
+					fmt.Sprintf("%q: use a host name such as claude.ai (no https://, path or port), or @verified.", h))
+			}
 		}
 	}
 	d, m := c.SessionDuration, c.SessionMaxLifetime
@@ -289,6 +320,37 @@ func (r *siteResource) ValidateConfig(ctx context.Context, req resource.Validate
 		resp.Diagnostics.AddAttributeError(path.Root("session_duration"), "Session longer than its maximum",
 			fmt.Sprintf("session_duration (%d) must not exceed session_max_lifetime (%d).", dv, mv))
 	}
+}
+
+// templateSiteType: the type a template creates (config/site-templates.ts templateSiteType).
+func templateSiteType(template, option string) string {
+	switch template {
+	case "sample_app":
+		if option == "api" {
+			return "api"
+		}
+		return "web"
+	default:
+		return "mcp"
+	}
+}
+
+// configuredSiteType: the type the configuration gives the site (site_type, the template's, or web); false when unknown.
+func configuredSiteType(c siteModel) (string, bool) {
+	switch {
+	case c.Template.IsUnknown() || c.SiteType.IsUnknown() || c.TemplateOption.IsUnknown():
+		return "", false
+	case !c.Template.IsNull():
+		return templateSiteType(c.Template.ValueString(), c.TemplateOption.ValueString()), true
+	case !c.SiteType.IsNull():
+		return c.SiteType.ValueString(), true
+	}
+	return "web", true
+}
+
+func hasPath(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Path != "" && u.Path != "/"
 }
 
 func (r *siteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -310,22 +372,47 @@ func (r *siteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 			return
 		}
 	}
-	// A rename has no operation, and a replacement would delete the site.
-	if state != nil && !plan.Name.IsUnknown() && plan.Name.ValueString() != state.Name.ValueString() &&
-		plan.Slug.ValueString() == state.Slug.ValueString() {
-		resp.Diagnostics.AddAttributeError(path.Root("name"), "A site can't be renamed here",
-			fmt.Sprintf("AuthProxy has no rename operation, and replacing the site would delete it. Rename %q in the dashboard "+
-				"to %q, then apply again.", state.Name.ValueString(), plan.Name.ValueString()))
+	// Replaced: a new site, or a slug / organization change (attribute RequiresReplace isn't visible here).
+	replaced := state == nil || len(resp.RequiresReplace) > 0 || !plan.Slug.Equal(state.Slug) ||
+		(!plan.Organization.IsUnknown() && !plan.Organization.Equal(state.Organization))
+	// A site has no rename (a slug or organization change replaces it, name included).
+	if !replaced && !plan.Name.IsUnknown() && plan.Name.ValueString() != state.Name.ValueString() {
+		resp.Diagnostics.AddAttributeError(path.Root("name"), "A site's name is fixed at creation",
+			fmt.Sprintf("The name is fixed at creation: keep %q, or change the slug to replace the site (a new address; "+
+				"everyone signed in is signed out).", state.Name.ValueString()))
 		return
 	}
-	replaced := state == nil || len(resp.RequiresReplace) > 0
-	// site_type not configured: web, or the template's (known from state, unknown on create).
+	// Used at create only: kept from state when not configured; a configured change is recorded, with a warning.
+	createOnly := func(name string, p *types.String, c types.String, s types.String) {
+		switch {
+		case replaced:
+			if c.IsNull() {
+				*p = types.StringNull()
+			}
+		case c.IsNull():
+			*p = s
+		case !s.IsNull() && !c.IsUnknown() && !c.Equal(s):
+			resp.Diagnostics.AddAttributeWarning(path.Root(name), name+" is used at create only",
+				name+" changes nothing on an existing site; the new value is only recorded. Change the slug to create the site again.")
+		}
+	}
+	var stTemplate, stOption types.String
+	if state != nil {
+		stTemplate, stOption = state.Template, state.TemplateOption
+	}
+	createOnly("template", &plan.Template, cfg.Template, stTemplate)
+	createOnly("template_option", &plan.TemplateOption, cfg.TemplateOption, stOption)
+	// site_type not configured: web, or the template's (from state on an existing site).
 	if cfg.SiteType.IsNull() {
 		switch {
 		case !cfg.Template.IsNull() && !replaced:
 			plan.SiteType = state.SiteType
 		case !cfg.Template.IsNull():
-			plan.SiteType = types.StringUnknown()
+			if t, ok := configuredSiteType(cfg); ok {
+				plan.SiteType = types.StringValue(t)
+			} else {
+				plan.SiteType = types.StringUnknown()
+			}
 		default:
 			plan.SiteType = types.StringValue("web")
 		}
@@ -338,17 +425,23 @@ func (r *siteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 			plan.BackendURL = state.BackendURL
 		}
 	}
-	// Code Mode is turned off by AuthProxy when the site leaves mcp.
-	if replaced || plan.SiteType.IsUnknown() || plan.SiteType.ValueString() != state.SiteType.ValueString() {
+	// Code Mode: read only here, and kept by AuthProxy across type changes.
+	if replaced {
 		plan.CodeMode = types.StringUnknown()
 	} else {
 		plan.CodeMode = state.CodeMode
 	}
-	// Used at create only: never a diff afterwards.
+	// Used at create only: kept from state when not configured (null after an import); a configured change is recorded,
+	// with a warning when it differs from what the site was created with.
 	if !replaced {
-		plan.InitialIdentityProviders = state.InitialIdentityProviders
-		if plan.InitialIdentityProviders.IsNull() {
-			plan.InitialIdentityProviders = cfgOrDefaultProviders(cfg.InitialIdentityProviders)
+		ip := cfg.InitialIdentityProviders
+		switch {
+		case ip.IsNull():
+			plan.InitialIdentityProviders = state.InitialIdentityProviders
+		case !state.InitialIdentityProviders.IsNull() && !ip.IsUnknown() && !ip.Equal(state.InitialIdentityProviders):
+			resp.Diagnostics.AddAttributeWarning(path.Root("initial_identity_providers"), "initial_identity_providers is used at create only",
+				"It changes nothing on an existing site; the new value is only recorded. Attach or detach identity providers "+
+					"with authproxy_site_identity_provider.")
 		}
 	}
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
@@ -480,6 +573,11 @@ func (r *siteResource) writes(plan, cur siteModel) []siteWrite {
 	add := func(method, segment string, body map[string]any) {
 		out = append(out, siteWrite{method, segment, body})
 	}
+	enabledChange := known(plan.Enabled) && !plan.Enabled.Equal(cur.Enabled)
+	if enabledChange && !plan.Enabled.ValueBool() {
+		// Off first: the site stops serving before anything else changes (a new site never serves).
+		add(http.MethodPost, "enabled", map[string]any{"enabled": false})
+	}
 	if known(plan.SiteType) && plan.SiteType.ValueString() != cur.SiteType.ValueString() {
 		add(http.MethodPatch, "type", map[string]any{"siteType": plan.SiteType.ValueString()})
 	}
@@ -538,22 +636,52 @@ func (r *siteResource) writes(plan, cur siteModel) []siteWrite {
 			add(http.MethodPatch, s.segment, map[string]any{s.field: s.plan.ValueBool()})
 		}
 	}
-	if known(plan.Enabled) && !plan.Enabled.Equal(cur.Enabled) {
-		add(http.MethodPost, "enabled", map[string]any{"enabled": plan.Enabled.ValueBool()})
+	if enabledChange && plan.Enabled.ValueBool() {
+		add(http.MethodPost, "enabled", map[string]any{"enabled": true})
 	}
 	return out
 }
 
-// apply runs the writes against the site and stores what AuthProxy then holds.
-func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, cur siteView, what string) (siteView, error) {
+func writeIndex(ws []siteWrite, segment string) int {
+	for i, w := range ws {
+		if w.segment == segment {
+			return i
+		}
+	}
+	return -1
+}
+
+// apply runs the writes against the site and returns what AuthProxy then holds. On a refused write it returns, best
+// effort, what AuthProxy holds after the writes that passed (the view before them if that read fails too).
+func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, cur siteView) (siteView, error) {
+	run := func(w siteWrite) error {
+		if err := r.data.client.Do(ctx, w.method, r.path(org, cur.Slug, w.segment), nil, w.body, nil); err != nil {
+			return fmt.Errorf("%s: %w", w.segment, err)
+		}
+		return nil
+	}
+	failed := func(err error) (siteView, error) {
+		if v, getErr := r.get(ctx, org, cur.Slug); getErr == nil {
+			return v, err
+		}
+		return cur, err
+	}
 	var current siteModel
 	current.fromView(org, cur)
 	ws := r.writes(*plan, current)
-	if len(ws) > 0 && ws[0].segment == "type" {
-		// The type first, then the rest against what it left (leaving mcp / web turns MCP Apps / ID-JAG off).
-		if err := r.data.client.Do(ctx, ws[0].method, r.path(org, cur.Slug, "type"), nil, ws[0].body, nil); err != nil {
-			return cur, fmt.Errorf("%s (type): %w", what, err)
+	if t := writeIndex(ws, "type"); t >= 0 {
+		// Turning the site off comes first; to web, the backend before the type (AuthProxy refuses web while the stored
+		// backend has a path); otherwise the type before the backend (a web site's backend can't have a path).
+		first := append([]siteWrite{}, ws[:t]...)
+		if b := writeIndex(ws, "backend"); b >= 0 && plan.SiteType.ValueString() == "web" {
+			first = append(first, ws[b])
 		}
+		for _, w := range append(first, ws[t]) {
+			if err := run(w); err != nil {
+				return failed(err)
+			}
+		}
+		// The rest against what the type left (leaving mcp / web turns MCP Apps / ID-JAG off).
 		next, err := r.get(ctx, org, cur.Slug)
 		if err != nil {
 			return cur, err
@@ -562,11 +690,17 @@ func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, c
 		ws = r.writes(*plan, current)
 	}
 	for _, w := range ws {
-		if err := r.data.client.Do(ctx, w.method, r.path(org, cur.Slug, w.segment), nil, w.body, nil); err != nil {
-			return cur, fmt.Errorf("%s (%s): %w", what, w.segment, err)
+		if err := run(w); err != nil {
+			return failed(err)
 		}
 	}
 	return r.get(ctx, org, cur.Slug)
+}
+
+// keepCreateOnly: the create-only attributes as `from` has them (AuthProxy holds neither the option nor the initial
+// providers, and the template it holds is the creation's, not the configuration's).
+func (m *siteModel) keepCreateOnly(from siteModel) {
+	m.Template, m.TemplateOption, m.InitialIdentityProviders = from.Template, from.TemplateOption, from.InitialIdentityProviders
 }
 
 func (r *siteResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -600,16 +734,27 @@ func (r *siteResource) Create(ctx context.Context, req resource.CreateRequest, r
 		addError(&resp.Diagnostics, "Could not create the site", err)
 		return
 	}
-	// The site exists from here: keep it in state even when a later write fails, so the next apply finishes the job.
-	view, err := r.apply(ctx, org, &plan, out.Site, "Could not configure the new site")
-	providers := plan.InitialIdentityProviders
+	view, err := r.apply(ctx, org, &plan, out.Site)
+	if err != nil {
+		// A write refused after the create (a switch the caller's role can't change, a feature off on this deployment, …).
+		// Kept in state, the site would be tainted and every apply would replace it and be refused again: delete it
+		// instead, and leave nothing in state.
+		slug := out.Site.Slug
+		delErr := r.data.client.Do(ctx, http.MethodDelete, r.path(org, slug), url.Values{"confirm": {out.Site.Name}}, nil, nil)
+		if delErr != nil && !client.IsNotFound(delErr) {
+			addError(&resp.Diagnostics, "Created the site, but could not apply its settings; deleting it failed too: delete "+
+				org+"/"+slug+" in the dashboard (or ask an owner or admin), or import it", err)
+			return
+		}
+		addError(&resp.Diagnostics, "Could not apply the site's settings (it was created, then deleted)", err)
+		return
+	}
+	keep := plan
+	keep.InitialIdentityProviders = cfgOrDefaultProviders(plan.InitialIdentityProviders)
 	plan.fromView(org, view)
-	plan.InitialIdentityProviders = cfgOrDefaultProviders(providers)
+	plan.keepCreateOnly(keep)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, view.Slug))...)
-	if err != nil {
-		addError(&resp.Diagnostics, "Could not configure the new site", err)
-	}
 }
 
 func (r *siteResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -632,9 +777,14 @@ func (r *siteResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		addError(&resp.Diagnostics, "Could not read the site", err)
 		return
 	}
-	providers := state.InitialIdentityProviders
+	keep := state
 	state.fromView(org, view)
-	state.InitialIdentityProviders = providers
+	if !keep.Template.IsNull() {
+		state.keepCreateOnly(keep)
+	} else {
+		// After an import (or for a site made without one) the template is AuthProxy's; afterwards it stays as configured.
+		state.TemplateOption, state.InitialIdentityProviders = keep.TemplateOption, keep.InitialIdentityProviders
+	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
@@ -651,10 +801,10 @@ func (r *siteResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		addError(&resp.Diagnostics, "Could not update the site", err)
 		return
 	}
-	view, err := r.apply(ctx, org, &plan, cur, "Could not update the site")
-	providers := plan.InitialIdentityProviders
+	view, err := r.apply(ctx, org, &plan, cur)
+	keep := plan
 	plan.fromView(org, view)
-	plan.InitialIdentityProviders = providers
+	plan.keepCreateOnly(keep)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 	if err != nil {

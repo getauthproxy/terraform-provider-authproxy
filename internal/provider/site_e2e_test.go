@@ -86,7 +86,7 @@ func TestEndToEndSiteLifecycle(t *testing.T) {
   cimd_allowed_hosts = ["clients.example.com"]
   access_requests    = true
   enabled            = false`))
-	if got := strings.Join(h.writesSince(m, slug), ","); got != "PATCH session,PATCH client-registration,PATCH access-requests,POST enabled" {
+	if got := strings.Join(h.writesSince(m, slug), ","); got != "POST enabled,PATCH session,PATCH client-registration,PATCH access-requests" {
 		t.Fatalf("writes: %s", got)
 	}
 	view = h.siteView(slug)
@@ -141,7 +141,7 @@ func TestEndToEndSiteRenameIsAPlanError(t *testing.T) {
 	writeConfig(t, dir, siteConfig(slug, "New name", ""))
 	m := h.mark()
 	code, out := h.tf(dir, "apply", "-auto-approve", "-input=false")
-	if code == 0 || !strings.Contains(flat(out), "can't be renamed") || strings.Contains(out, "must be replaced") {
+	if code == 0 || !strings.Contains(flat(out), "fixed at creation") || strings.Contains(out, "must be replaced") {
 		t.Fatalf("want a plan error (%d):\n%s", code, out)
 	}
 	if got := h.writesSince(m, slug); len(got) != 0 {
