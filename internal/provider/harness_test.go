@@ -88,12 +88,8 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if hidden && strings.HasPrefix(r.URL.Path, "/api/"+rc.org+"/") {
-		if !rc.contract {
-			sw.WriteHeader(404)
-			_, _ = io.WriteString(sw, `{"message":"Organization not found","code":"not_found"}`)
-			return
-		}
-		// The real server's answer for an organization this sign-in can't see: one that doesn't exist.
+		// The real server's answer for an organization this sign-in can't see: one that doesn't exist (the fake
+		// answers for an unknown organization as the dashboard does).
 		r.URL.Path = "/api/" + hiddenOrgSlug + "/" + strings.TrimPrefix(r.URL.Path, "/api/"+rc.org+"/")
 	}
 	r.Header.Del("Authorization")

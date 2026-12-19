@@ -220,6 +220,37 @@ resource "authproxy_registered_client" "cli" {
 - Output: `client_id`. A client still attached to a site can't be deleted (`in_use`); a destroy needs the `sites:delete`
   permission (owners and admins), as in the dashboard, and revokes the client's tokens.
 
+### Site attachments
+
+`authproxy_site_identity_provider`, `authproxy_site_access_policy`, `authproxy_site_service_account`,
+`authproxy_site_mcp_server`, `authproxy_site_registered_client`, `authproxy_site_rate_limit_policy` (per scope) and
+`authproxy_site_tool_rate_limit_policy` (per tool rule) attach an organization entity to a site.
+
+```hcl
+resource "authproxy_site_mcp_server" "wiki" {
+  site                    = "agents"
+  mcp_server              = authproxy_mcp_server.wiki.slug
+  namespace               = "wiki"
+  required_scope_override = "mcp:wiki"
+}
+
+resource "authproxy_site_rate_limit_policy" "callers" {
+  site   = "agents"
+  scope  = "caller"
+  policy = authproxy_rate_limit_policy.api.slug
+}
+```
+
+- Id and import: `<organization>/<site>/<key>` (the entity's slug, the scope, or the tool rule), or an identity block.
+- Changing the site or the key replaces the attachment; its settings (`position`, `policy`, the MCP `namespace`,
+  `enabled` and overrides) change in place by attaching again. Detached outside Terraform: the next plan attaches it again.
+- `position` (identity providers, access policies, MCP servers): sent only when set; not set, the attachment goes last and
+  Terraform leaves the order alone (the attribute shows the current place).
+- A web site keeps at least one identity provider: destroying the last one removes it from state with a warning and it
+  stays on the site. A new site already has the built-ins it was created with; attaching one of them adopts it.
+- AuthProxy's own site rules apply at apply time: service accounts, registered clients and rate limits on MCP / API sites,
+  MCP servers on MCP sites, tool limits on a federated MCP site with that namespace.
+
 ## Development
 
 Go (the version in `go.mod`; `GOTOOLCHAIN=auto` fetches it). `make test` runs the unit tests and the end-to-end

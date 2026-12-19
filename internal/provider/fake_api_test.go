@@ -22,6 +22,7 @@ type fakeAPI struct {
 	limits   map[string]map[string]any // rate-limit policies: slug → view
 	servers  map[string]*fakeMCPServer // MCP servers: slug → server
 	clients  map[string]map[string]any // registered clients: slug → view
+	siteMap  map[string]*fakeSite      // sites (made by the tests through the API): slug → site
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
 	seq   int // a counter for the ids the fake mints
@@ -30,7 +31,7 @@ type fakeAPI struct {
 }
 
 func newFakeAPI(org string) *fakeAPI {
-	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, servers: map[string]*fakeMCPServer{}, clients: map[string]map[string]any{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
+	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, servers: map[string]*fakeMCPServer{}, clients: map[string]map[string]any{}, siteMap: map[string]*fakeSite{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +41,16 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) == 3 && parts[0] == "api" && parts[1] != f.org && parts[2] == "sites" && r.Method == http.MethodGet {
+		// sites_list resolves the organization softly: no sites, not a 404, for one the caller can't see.
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, `{"sites":[]}`)
+		return
+	}
+	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "sites" {
+		f.sites(w, r, parts, body)
+		return
+	}
 	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "mcp-servers" {
 		f.mcpServers(w, r, parts, body)
 		return
