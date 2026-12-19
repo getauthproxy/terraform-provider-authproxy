@@ -135,6 +135,9 @@ func TestEndToEndAccessPolicyThisVersionCannotExpressIsNotRewritten(t *testing.T
 			"claim": map[string]any{"identityProvider": "okta", "path": []any{"level"}, "values": []any{3}}}}, nil, "isn't a string"},
 		{"not editable", nil, func(v map[string]any) { v["rulesEditable"] = false }, "not editable"},
 		{"unknown effect", nil, func(v map[string]any) { v["effect"] = "unknown" }, "effect this provider doesn't know"},
+		{"unknown condition", nil, func(v map[string]any) {
+			v["rules"].(map[string]any)["deviceTrust"] = map[string]any{"managed": true}
+		}, "conditions this provider doesn't know (deviceTrust)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -174,6 +177,14 @@ func TestEndToEndAccessPolicyPlanChecks(t *testing.T) {
 		{`require_identity_providers = [{ identity_provider = "microsoft", tenants = ["NOT-A-GUID"] }]`, "tenant id"},
 		{`claim = { identity_provider = "okta", path = ["dept"], values = [] }`, "at least one value"},
 		{`github = { orgs = ["Acme"] }`, "lowercase"},
+		{`ip_ranges = { in = ["10.0.0.0/8"], not_in = [] }`, "rather than empty"},
+		{`countries = { in = [], not_in = ["KP"] }`, "rather than empty"},
+		{`github = {}`, "at least one organization or team"},
+		{`github = { orgs = [], teams = [] }`, "at least one organization or team"},
+		{`claim = { identity_provider = "okta", path = ["dept"], values = ["eng", "eng"] }`, "listed twice"},
+		{`claim = { identity_provider = "google", path = ["hd"], values = ["Acme.com"] }`, "lowercase and without spaces"},
+		{`require_identity_providers = [{ identity_provider = "microsoft" }, { identity_provider = "microsoft", tenants = ["11111111-2222-3333-4444-555555555555"] }]`, "listed twice"},
+		{`require_identity_providers = [{ identity_provider = "idp1" }, { identity_provider = "idp2" }, { identity_provider = "idp3" }, { identity_provider = "idp4" }, { identity_provider = "idp5" }, { identity_provider = "idp6" }, { identity_provider = "idp7" }, { identity_provider = "idp8" }, { identity_provider = "idp9" }, { identity_provider = "idp10" }, { identity_provider = "idp11" }]`, "10 at most"},
 		{`claim = { identity_provider = "okta", path = ["a", "b", "c", "d", "e"], values = ["x"] }`, "4 at most"},
 		{`claim = { identity_provider = "okta", path = [" dept"], values = ["x"] }`, "start or end with whitespace"},
 		{`groups = { identity_provider = "okta", groups = ["` + strings.Repeat("é", 129) + `"] }`, "256 bytes"},
@@ -211,5 +222,22 @@ func TestEndToEndAccessPolicyInAHiddenOrganizationIsAnError(t *testing.T) {
 	code, out := h.tf(dir, "plan", "-input=false")
 	if code == 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), `can't find the organization "`+h.org+`"`) || strings.Contains(out, "will be created") {
 		t.Fatalf("want an error, not a re-create (%d):\n%s", code, out)
+	}
+}
+
+func TestEndToEndAccessPolicyDeletedOutsideIsCreatedAgain(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, policyMinimal)
+	h.deleteOutside("access-policies", "staff")
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 2 || !strings.Contains(out, "will be created") {
+		t.Fatalf("want a create (%d):\n%s", code, out)
+	}
+	h.apply(dir, policyMinimal)
+	if _, b := h.lastRequest("POST"); b["slug"] != "staff" {
+		t.Fatalf("re-create: %v", b)
+	}
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 0 {
+		t.Fatalf("no changes expected (%d):\n%s", code, out)
 	}
 }

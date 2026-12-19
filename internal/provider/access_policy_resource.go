@@ -2,10 +2,13 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -125,6 +128,32 @@ type accessPolicyView struct {
 	RulesEditable  bool     `json:"rulesEditable"`
 	AllowsEveryone bool     `json:"allowsEveryone"`
 	Warnings       []string `json:"warnings"`
+	// unknownRules: non-null `rules` keys this provider doesn't know (a newer server's condition).
+	unknownRules []string
+}
+
+var knownRuleKeys = map[string]bool{"emails": true, "domains": true, "requireIdentityProviders": true, "serviceAccounts": true,
+	"ipRanges": true, "countries": true, "groups": true, "claim": true, "github": true}
+
+func (v *accessPolicyView) UnmarshalJSON(raw []byte) error {
+	type plain accessPolicyView
+	if err := json.Unmarshal(raw, (*plain)(v)); err != nil {
+		return err
+	}
+	var rest struct {
+		Rules map[string]json.RawMessage `json:"rules"`
+	}
+	if err := json.Unmarshal(raw, &rest); err != nil {
+		return err
+	}
+	v.unknownRules = nil
+	for k, val := range rest.Rules {
+		if !knownRuleKeys[k] && string(val) != "null" {
+			v.unknownRules = append(v.unknownRules, k)
+		}
+	}
+	sort.Strings(v.unknownRules)
+	return nil
 }
 
 type inNotInView struct {
@@ -258,6 +287,12 @@ func (r *accessPolicyResource) ValidateConfig(ctx context.Context, req resource.
 			continue
 		}
 		in, notIn := len(l.In.Elements()), len(l.NotIn.Elements())
+		for key, set := range map[string]types.Set{"in": l.In, "not_in": l.NotIn} {
+			if !set.IsNull() && len(set.Elements()) == 0 {
+				resp.Diagnostics.AddAttributeError(path.Root("rules").AtName(name).AtName(key), "Invalid condition",
+					"Leave `"+key+"` out rather than empty (AuthProxy stores an empty list as none).")
+			}
+		}
 		if (in > 0) == (notIn > 0) {
 			resp.Diagnostics.AddAttributeError(path.Root("rules").AtName(name), "Invalid condition",
 				"Give a non-empty `in` or `not_in`, not both. Leave the condition out for none.")
@@ -272,6 +307,43 @@ func (r *accessPolicyResource) ValidateConfig(ctx context.Context, req resource.
 		}
 		if !c.Path.IsUnknown() && len(c.Path.Elements()) == 0 {
 			resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("claim").AtName("path"), "Invalid condition", "Give the claim's path.")
+		}
+	}
+	if g := cfg.Rules.GitHub; g != nil && !g.Orgs.IsUnknown() && !g.Teams.IsUnknown() && len(g.Orgs.Elements())+len(g.Teams.Elements()) == 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("github"), "Invalid condition",
+			"Give at least one organization or team. Leave the condition out for none.")
+	}
+	if c := cfg.Rules.Claim; c != nil && !c.Values.IsUnknown() {
+		google := !c.IdentityProvider.IsUnknown() && c.IdentityProvider.ValueString() == "google"
+		seen := map[string]bool{}
+		for _, e := range c.Values.Elements() {
+			v, ok := e.(types.String)
+			if !ok || v.IsUnknown() || v.IsNull() {
+				continue
+			}
+			if seen[v.ValueString()] {
+				resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("claim").AtName("values"), "Invalid condition",
+					fmt.Sprintf("%q is listed twice (AuthProxy keeps one).", v.ValueString()))
+			}
+			seen[v.ValueString()] = true
+			if google && v.ValueString() != strings.ToLower(strings.TrimSpace(v.ValueString())) {
+				resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("claim").AtName("values"), "Invalid condition",
+					fmt.Sprintf("%q: a Google `hd` value is a domain, lowercase and without spaces (AuthProxy stores it that way).", v.ValueString()))
+			}
+		}
+	}
+	if n := len(cfg.Rules.RequireIdentityProviders); n > 10 {
+		resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("require_identity_providers"), "Invalid condition",
+			fmt.Sprintf("has %d entries; 10 at most.", n))
+	}
+	seenIdP := map[string]bool{}
+	for _, req := range cfg.Rules.RequireIdentityProviders {
+		if p := req.IdentityProvider; !p.IsUnknown() && !p.IsNull() {
+			if seenIdP[p.ValueString()] {
+				resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("require_identity_providers"), "Invalid condition",
+					fmt.Sprintf("%q is listed twice (AuthProxy merges them): give it once, with all its tenants.", p.ValueString()))
+			}
+			seenIdP[p.ValueString()] = true
 		}
 	}
 	for _, req := range cfg.Rules.RequireIdentityProviders {
@@ -389,6 +461,10 @@ func (m *accessPolicyModel) updateBody() map[string]any {
 func (m *accessPolicyModel) fromView(org string, v accessPolicyView) error {
 	if v.Effect != "allow" && v.Effect != "deny" {
 		return fmt.Errorf("the policy %q has an effect this provider doesn't know (%q): manage it in the dashboard, or upgrade the provider", v.Slug, v.Effect)
+	}
+	if len(v.unknownRules) > 0 {
+		return fmt.Errorf("the policy %q has conditions this provider doesn't know (%s): manage it in the dashboard, or upgrade the provider",
+			v.Slug, strings.Join(v.unknownRules, ", "))
 	}
 	if !v.RulesEditable {
 		return fmt.Errorf("the policy %q holds rules this version of AuthProxy's API marks as not editable: manage it in the dashboard", v.Slug)
