@@ -229,6 +229,7 @@ func TestEndToEndValuesTheServerWouldNormaliseAreRefusedInThePlan(t *testing.T) 
 		{`scopes = " mcp:use"`, "single spaces"},
 		{`description = "trailing "`, "whitespace"},
 		{`name = " CI"`, "whitespace"},
+		{`name = "\uFEFFCI"`, "whitespace"}, // zod's trim() strips U+FEFF; Go's TrimSpace doesn't
 		{`rate_limit_policy = "Not A Slug"`, "lowercase"},
 	} {
 		dir := t.TempDir()

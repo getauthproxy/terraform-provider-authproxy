@@ -6,10 +6,23 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 )
+
+// jsTrim trims what JavaScript's String.prototype.trim (zod's `.trim()`) trims: WhiteSpace and LineTerminator
+// (ECMA-262 §12.2–12.3), which differs from Go's strings.TrimSpace: U+FEFF is trimmed, U+0085 is not.
+func jsTrim(s string) string { return strings.TrimFunc(s, isJSWhitespace) }
+
+func isJSWhitespace(r rune) bool {
+	switch r {
+	case '\t', '\n', '\v', '\f', '\r', ' ', 0xA0, 0xFEFF, 0x2028, 0x2029:
+		return true
+	}
+	return unicode.Is(unicode.Zs, r)
+}
 
 // stringRule is a plan-time check matching what the API accepts and stores unchanged, so a value the server would
 // normalise (trim, collapse spaces) is refused in the plan instead of failing the apply with an inconsistent result.
@@ -53,7 +66,7 @@ func trimmedText(min, max int) stringRule {
 				return "must not be empty"
 			case n > max:
 				return "is too long"
-			case strings.TrimSpace(v) != v:
+			case jsTrim(v) != v:
 				return "must not start or end with whitespace (AuthProxy trims it)"
 			}
 			return ""
@@ -100,7 +113,7 @@ func oidcIssuer() stringRule {
 		check: func(v string) string {
 			u, err := url.Parse(v)
 			switch {
-			case strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "":
+			case jsTrim(v) != v || err != nil || u.Scheme != "https" || u.Host == "":
 				return "must be an https:// URL"
 			case u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(v, "?#"):
 				return "must not contain a query string or fragment"
@@ -118,7 +131,7 @@ func httpsOrigin() stringRule {
 		desc: "an https:// origin",
 		check: func(v string) string {
 			u, err := url.Parse(v)
-			if strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" ||
+			if jsTrim(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" ||
 				u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(v, "?#") || u.User != nil {
 				return "must be an https:// origin with no path, e.g. https://acme.okta.com"
 			}
@@ -210,7 +223,7 @@ func lowerTrimmed(max int) stringRule {
 			switch {
 			case v == "" || len(v) > max:
 				return fmt.Sprintf("must be 1-%d characters", max)
-			case strings.TrimSpace(v) != v:
+			case jsTrim(v) != v:
 				return "must not start or end with whitespace (AuthProxy trims it)"
 			case strings.ToLower(v) != v:
 				return "must be lowercase (AuthProxy lowercases it)"
@@ -248,13 +261,13 @@ func claimSegment() stringRule {
 func ruleString(trimmed bool) stringRule {
 	return stringRule{desc: "1-256 bytes without control characters", check: func(v string) string {
 		switch {
-		case strings.TrimSpace(v) == "":
+		case jsTrim(v) == "":
 			return "must not be empty"
 		case len(v) > 256:
 			return "is too long (256 bytes at most in UTF-8)"
 		case !noControlRE.MatchString(v):
 			return "must not contain control characters"
-		case trimmed && strings.TrimSpace(v) != v:
+		case trimmed && jsTrim(v) != v:
 			return "must not start or end with whitespace"
 		}
 		return ""
@@ -265,7 +278,7 @@ func ruleString(trimmed bool) stringRule {
 func httpsURL() stringRule {
 	return stringRule{desc: "an https:// URL", check: func(v string) string {
 		u, err := url.Parse(v)
-		if strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || !strings.HasPrefix(v, "https://") {
+		if jsTrim(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || !strings.HasPrefix(v, "https://") {
 			return "must be an https:// URL"
 		}
 		return ""

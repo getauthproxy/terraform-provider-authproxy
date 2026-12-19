@@ -27,7 +27,8 @@
       "list": "sites_list",
       "immutable": [
         "slug",
-        "name"
+        "name",
+        "template"
       ]
     },
     {
@@ -91,7 +92,8 @@
       "deleteConfirm": "key",
       "list": "mcp_servers_list",
       "immutable": [
-        "slug"
+        "slug",
+        "kind"
       ]
     },
     {
@@ -123,7 +125,8 @@
       "deleteConfirm": "key",
       "list": "registered_clients_list",
       "immutable": [
-        "slug"
+        "slug",
+        "clientType"
       ]
     }
   ],

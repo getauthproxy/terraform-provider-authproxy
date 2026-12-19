@@ -100,9 +100,9 @@ func redirectURIShape() stringRule {
 	return stringRule{desc: "an exact redirect URI", check: func(v string) string {
 		u, err := url.Parse(v)
 		switch {
-		case strings.TrimSpace(v) != v || v == "":
+		case jsTrim(v) != v || v == "":
 			return "must not be empty or start or end with whitespace (AuthProxy trims it)"
-		case strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
+		case strings.IndexFunc(v, func(r rune) bool { return isJSWhitespace(r) || unicode.IsControl(r) }) >= 0:
 			return "has no spaces or control characters"
 		case strings.Contains(v, `\`):
 			return "has no backslash"
