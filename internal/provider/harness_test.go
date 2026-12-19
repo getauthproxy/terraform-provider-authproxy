@@ -161,7 +161,14 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 			h.signIn("dashboard:read dashboard:write offline_access")
 			for dir := range h.applied {
 				if code, out := h.tf(dir, "destroy", "-auto-approve", "-input=false"); code != 0 {
-					t.Logf("cleanup: destroy in %s failed (%d):\n%s", dir, code, out)
+					t.Logf("cleanup: destroy in %s failed (%d), deleting through the API:\n%s", dir, code, out)
+				}
+			}
+			// A destroy can fail on purpose (a state this provider refuses to read): delete whatever the provider
+			// created and is still there. A 404 is the destroy having done it.
+			for _, c := range h.createdByProvider() {
+				if code, out := h.call(http.MethodDelete, h.path(c+"?confirm="+c[strings.LastIndex(c, "/")+1:]), nil); code != 200 && code != 404 {
+					t.Logf("cleanup: delete %s: %d %v", c, code, out)
 				}
 			}
 			// Prerequisites last: what Terraform made may still use them until it is destroyed.
@@ -171,6 +178,26 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 		})
 	}
 	return h
+}
+
+// createdByProvider: "collection/slug" of every create the provider sent (newest first).
+func (h *harness) createdByProvider() []string {
+	h.rec.mu.Lock()
+	defer h.rec.mu.Unlock()
+	prefix := "POST /api/" + h.org + "/"
+	var out []string
+	for i := len(h.rec.requests) - 1; i >= 0; i-- {
+		req := h.rec.requests[i]
+		slug, _ := h.rec.bodies[i]["slug"].(string)
+		if !strings.HasPrefix(req, prefix) || slug == "" {
+			continue
+		}
+		collection := strings.SplitN(strings.TrimPrefix(req, prefix), "?", 2)[0]
+		if !strings.Contains(collection, "/") { // a top-level create, not an action such as sites/x/…/attach
+			out = append(out, collection+"/"+slug)
+		}
+	}
+	return out
 }
 
 // skipInContract: this test needs a server state the API can't produce.
