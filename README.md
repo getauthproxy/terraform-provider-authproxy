@@ -18,9 +18,11 @@ authproxy login                            # --staging, --profile <name> as need
 terraform plan
 ```
 
-The provider runs `authproxy auth print-access-token --format json` (CLI 0.5.0 or later). The CLI refreshes the
-token under a lock and stays the only program that reads or writes its credentials file. A plan needs a read
-sign-in; an apply needs a write one (`authproxy login` without `--read-only`).
+The provider runs `authproxy auth print-access-token --format json` (CLI 0.5.0 or later), always naming the
+environment and profile it was configured with: the CLI's own `AUTHPROXY_ENV` / `AUTHPROXY_PROFILE` from your shell
+never reach it, and a token for another environment or profile is refused. The CLI refreshes the token under a lock
+and stays the only program that reads or writes its credentials file. A plan needs a read sign-in; an apply needs a
+write one (`authproxy login` without `--read-only`).
 
 There is **no non-interactive sign-in yet**: an unattended CI pipeline can't use this version. Machine and CI
 access (workload identity, no stored secret) comes in a later release.
@@ -60,6 +62,12 @@ resource "authproxy_service_account" "deploy" {
 
 Tokens and workload identities are not managed by Terraform: a token minted by Terraform would sit in state. Mint
 them in the dashboard or with the CLI.
+
+Values are checked in the plan as AuthProxy stores them: `scopes` separated by single spaces, `name` and
+`description` without leading or trailing spaces. Changing the organization (on the resource, or the provider's
+`organization` it inherits) replaces the account. An account deleted outside Terraform is planned for creation
+again; but when the whole organization is invisible to the sign-in (another environment or profile, a removed
+membership), plan and destroy stop with an error instead.
 
 Import with `terraform import authproxy_service_account.deploy acme/deploy`, or with an `import` block and
 `identity = { organization = "acme", slug = "deploy" }` (Terraform 1.12+).

@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/getauthproxy/terraform-provider-authproxy/internal/auth"
 )
@@ -30,6 +32,8 @@ func (f *fakeTokens) Token(context.Context) (*auth.Token, error) {
 }
 
 func (f *fakeTokens) Invalidate() { f.drops++ }
+
+func (f *fakeTokens) LoginCommand() string { return "authproxy login --staging --profile work" }
 
 func TestDoSendsTheBearerAndJSONAndDecodes(t *testing.T) {
 	var got *http.Request
@@ -92,7 +96,8 @@ func TestAReadOnlySignInSendsNoWrite(t *testing.T) {
 	ft := &fakeTokens{tokens: []string{"t"}, scope: "dashboard:read offline_access", base: srv.URL}
 	c := New(ft, "")
 	for _, m := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
-		if err := c.Do(context.Background(), m, "/api/acme/x", nil, nil, nil); !errors.Is(err, ErrReadOnly) {
+		err := c.Do(context.Background(), m, "/api/acme/x", nil, nil, nil)
+		if !errors.Is(err, ErrReadOnly) || !strings.Contains(err.Error(), "`authproxy login --staging --profile work`") {
 			t.Fatalf("%s: %v", m, err)
 		}
 	}
@@ -146,5 +151,61 @@ func TestRedirectsAreNotFollowed(t *testing.T) {
 func TestPathEscapesSegments(t *testing.T) {
 	if got := Path("api", "acme", "service-accounts", "a/b?c"); got != "/api/acme/service-accounts/a%2Fb%3Fc" {
 		t.Fatalf("got %s", got)
+	}
+}
+
+func TestIdempotentRequestsAreRetriedOn429And503(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodDelete} {
+		hits := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits++
+			switch hits {
+			case 1:
+				w.Header().Set("Retry-After", "7")
+				w.WriteHeader(http.StatusTooManyRequests)
+			case 2:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				_, _ = io.WriteString(w, `{}`)
+			}
+		}))
+		var waits []time.Duration
+		c := New(&fakeTokens{tokens: []string{"t"}, scope: "dashboard:write", base: srv.URL}, "")
+		c.Sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+		if err := c.Do(context.Background(), method, "/x", nil, nil, nil); err != nil {
+			t.Fatalf("%s: %v", method, err)
+		}
+		srv.Close()
+		if hits != 3 || len(waits) != 2 || waits[0] != 7*time.Second || waits[1] != 2*time.Second {
+			t.Fatalf("%s: hits=%d waits=%v", method, hits, waits)
+		}
+	}
+}
+
+func TestAPostIsNeverRetriedAndRetriesStop(t *testing.T) {
+	hits := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Retry-After", "3600")
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+	var waits []time.Duration
+	c := New(&fakeTokens{tokens: []string{"t"}, scope: "dashboard:write", base: srv.URL}, "")
+	c.Sleep = func(_ context.Context, d time.Duration) error { waits = append(waits, d); return nil }
+	err := c.Do(context.Background(), http.MethodPost, "/x", nil, map[string]any{}, nil)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.Status != 503 || hits != 1 {
+		t.Fatalf("POST: hits=%d err=%v", hits, err)
+	}
+	hits = 0
+	err = c.Do(context.Background(), http.MethodGet, "/x", nil, nil, nil)
+	if !errors.As(err, &apiErr) || hits != 1+maxRetries {
+		t.Fatalf("GET: hits=%d err=%v", hits, err)
+	}
+	for _, w := range waits {
+		if w != maxRetryWait {
+			t.Fatalf("Retry-After must be capped: %v", waits)
+		}
 	}
 }

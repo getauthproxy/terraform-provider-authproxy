@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -25,6 +26,14 @@ const MinCLIVersion = "0.5.0"
 
 // refreshSkew: a token closer than this to its expiry is asked for again.
 const refreshSkew = 60 * time.Second
+
+// DefaultTimeout bounds one CLI run: above the CLI's own wait for its sign-in lock (60 s) plus a refresh.
+const DefaultTimeout = 90 * time.Second
+
+// overriddenEnv are the CLI's own selection variables. The provider decides the environment and profile, so the child
+// never inherits them from the shell: `environment = "prod"` with AUTHPROXY_ENV=staging in the shell must not get a
+// staging token.
+var overriddenEnv = []string{"AUTHPROXY_ENV", "AUTHPROXY_PROFILE"}
 
 // Token is what `authproxy auth print-access-token --format json` prints.
 type Token struct {
@@ -53,12 +62,14 @@ type RunResult struct {
 	ExitCode int
 }
 
-// Runner runs the CLI. Its error is for a CLI that could not be started; a non-zero exit is in RunResult.
-type Runner func(ctx context.Context, path string, args []string) (RunResult, error)
+// Runner runs the CLI with exactly `env` as its environment. Its error is for a CLI that could not be started; a
+// non-zero exit is in RunResult.
+type Runner func(ctx context.Context, path string, args, env []string) (RunResult, error)
 
 // ExecRunner runs a real process.
-func ExecRunner(ctx context.Context, path string, args []string) (RunResult, error) {
+func ExecRunner(ctx context.Context, path string, args, env []string) (RunResult, error) {
 	cmd := exec.CommandContext(ctx, path, args...)
+	cmd.Env = env
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
@@ -80,6 +91,7 @@ type Source struct {
 	Profile     string // "default" unless named
 	Run         Runner
 	Now         func() time.Time
+	Timeout     time.Duration // one CLI run; DefaultTimeout when zero
 
 	mu     sync.Mutex
 	cached *Token
@@ -93,6 +105,9 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Summary + ": " + e.Detail }
 
+// LoginCommand is the command that fixes a missing or read-only sign-in for this environment and profile.
+func (s *Source) LoginCommand() string { return s.loginCommand() }
+
 func (s *Source) loginCommand() string {
 	cmd := "authproxy login"
 	if s.Environment == "staging" {
@@ -104,15 +119,31 @@ func (s *Source) loginCommand() string {
 	return cmd
 }
 
+// args always name the profile; the environment is staging with --staging, prod without it (the CLI's default,
+// with AUTHPROXY_ENV removed from its environment).
 func (s *Source) args() []string {
 	a := []string{"auth", "print-access-token", "--format", "json", "--no-input"}
 	if s.Environment == "staging" {
 		a = append(a, "--staging")
 	}
-	if s.Profile != "" && s.Profile != "default" {
-		a = append(a, "--profile", s.Profile)
+	return append(a, "--profile", s.profileName())
+}
+
+// childEnv is this process's environment without the CLI's selection variables.
+func childEnv() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		keep := true
+		for _, name := range overriddenEnv {
+			if strings.HasPrefix(kv, name+"=") {
+				keep = false
+			}
+		}
+		if keep {
+			out = append(out, kv)
+		}
 	}
-	return a
+	return out
 }
 
 // Token returns a valid access token, asking the CLI when there is none or it is near its expiry.
@@ -154,7 +185,20 @@ func (s *Source) fetch(ctx context.Context) (*Token, error) {
 	if run == nil {
 		run = ExecRunner
 	}
-	res, err := run(ctx, path, s.args())
+	timeout := s.Timeout
+	if timeout == 0 {
+		timeout = DefaultTimeout
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	res, err := run(runCtx, path, s.args(), childEnv())
+	if runCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
+		return nil, &Error{
+			Summary: "The AuthProxy CLI didn't answer",
+			Detail: fmt.Sprintf("`authproxy auth print-access-token` gave no token within %s (another process may hold the "+
+				"sign-in lock, or AuthProxy is unreachable). Retry; if it persists, run `%s`.", timeout, s.loginCommand()),
+		}
+	}
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, &Error{
@@ -174,6 +218,11 @@ func (s *Source) fetch(ctx context.Context) (*Token, error) {
 			Summary: "Not signed in to AuthProxy",
 			Detail: fmt.Sprintf("No usable sign-in for environment %s (profile %s): you haven't signed in, or the sign-in "+
 				"expired or was revoked. Run `%s`, then run Terraform again.", s.envName(), s.profileName(), s.loginCommand()),
+		}
+	case 5:
+		return nil, &Error{
+			Summary: "AuthProxy is temporarily unreachable",
+			Detail:  "The CLI couldn't refresh your sign-in right now (your sign-in is fine). Retry in a moment. The CLI said: " + stderr,
 		}
 	case 2:
 		return nil, &Error{
@@ -203,6 +252,14 @@ func (s *Source) fetch(ctx context.Context) (*Token, error) {
 	if err := checkAPIBase(t.APIBase); err != nil {
 		return nil, &Error{Summary: "Unexpected answer from the AuthProxy CLI", Detail: err.Error()}
 	}
+	// The token must be for what was asked: never act on another environment's or profile's organization.
+	if t.Environment != s.envName() || t.Profile != s.profileName() {
+		return nil, &Error{
+			Summary: "The AuthProxy CLI answered for another sign-in",
+			Detail: fmt.Sprintf("Asked for environment %s, profile %s; got environment %q, profile %q. Upgrade the CLI to %s "+
+				"or later, and check AUTHPROXY_* overrides.", s.envName(), s.profileName(), t.Environment, t.Profile, MinCLIVersion),
+		}
+	}
 	return &t, nil
 }
 
@@ -223,7 +280,7 @@ func (s *Source) profileName() string {
 // checkAPIBase accepts an https origin, or http on loopback (the CLI's own rule for its test overrides).
 func checkAPIBase(raw string) error {
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil {
+	if err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" || u.User != nil || u.Fragment != "" || strings.Contains(raw, "#") {
 		return fmt.Errorf("the sign-in's API origin %q is not an origin", raw)
 	}
 	switch u.Scheme {

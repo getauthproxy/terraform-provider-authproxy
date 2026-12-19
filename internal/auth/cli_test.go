@@ -17,12 +17,14 @@ var now = time.UnixMilli(1_900_000_000_000)
 
 type fakeCLI struct {
 	calls [][]string
+	envs  [][]string
 	res   []RunResult
 	err   error
 }
 
-func (f *fakeCLI) run(_ context.Context, _ string, args []string) (RunResult, error) {
+func (f *fakeCLI) run(_ context.Context, _ string, args, env []string) (RunResult, error) {
 	f.calls = append(f.calls, args)
+	f.envs = append(f.envs, env)
 	if f.err != nil {
 		return RunResult{}, f.err
 	}
@@ -33,8 +35,12 @@ func (f *fakeCLI) run(_ context.Context, _ string, args []string) (RunResult, er
 	return r, nil
 }
 
-func ok(expiresAt int64) RunResult {
-	return RunResult{Stdout: []byte(strings.Replace(goodJSON, "%d", itoa(expiresAt), 1))}
+func ok(expiresAt int64) RunResult { return okFor(expiresAt, "prod", "default") }
+
+func okFor(expiresAt int64, env, profile string) RunResult {
+	j := strings.Replace(goodJSON, "%d", itoa(expiresAt), 1)
+	j = strings.Replace(j, `"environment":"prod","profile":"default"`, `"environment":"`+env+`","profile":"`+profile+`"`, 1)
+	return RunResult{Stdout: []byte(j)}
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
@@ -87,12 +93,12 @@ func TestArgsNameTheEnvironmentAndProfile(t *testing.T) {
 		env, profile string
 		want         []string
 	}{
-		{"prod", "default", []string{"auth", "print-access-token", "--format", "json", "--no-input"}},
-		{"staging", "default", []string{"auth", "print-access-token", "--format", "json", "--no-input", "--staging"}},
+		{"prod", "default", []string{"auth", "print-access-token", "--format", "json", "--no-input", "--profile", "default"}},
+		{"staging", "default", []string{"auth", "print-access-token", "--format", "json", "--no-input", "--staging", "--profile", "default"}},
 		{"prod", "work", []string{"auth", "print-access-token", "--format", "json", "--no-input", "--profile", "work"}},
 	}
 	for _, c := range cases {
-		f := &fakeCLI{res: []RunResult{ok(now.Add(time.Hour).UnixMilli())}}
+		f := &fakeCLI{res: []RunResult{okFor(now.Add(time.Hour).UnixMilli(), c.env, c.profile)}}
 		s := src(f)
 		s.Environment, s.Profile = c.env, c.profile
 		if _, err := s.Token(context.Background()); err != nil {
@@ -135,6 +141,14 @@ func TestErrorsSayWhatToDo(t *testing.T) {
 			"Unexpected answer from the AuthProxy CLI", []string{MinCLIVersion}},
 		{"http origin", &fakeCLI{res: []RunResult{{Stdout: []byte(`{"accessToken":"x","expiresAt":1,"apiBase":"http://evil.example"}`)}}}, "prod", "default",
 			"Unexpected answer from the AuthProxy CLI", []string{"must use https"}},
+		{"temporary", &fakeCLI{res: []RunResult{{ExitCode: 5, Stderr: []byte("error: AuthProxy couldn't refresh your sign-in right now (HTTP 503). Retry in a moment.")}}}, "prod", "default",
+			"AuthProxy is temporarily unreachable", []string{"Retry", "HTTP 503"}},
+		{"another environment", &fakeCLI{res: []RunResult{okFor(now.Add(time.Hour).UnixMilli(), "staging", "default")}}, "prod", "default",
+			"The AuthProxy CLI answered for another sign-in", []string{"Asked for environment prod, profile default", `got environment "staging"`}},
+		{"another profile", &fakeCLI{res: []RunResult{okFor(now.Add(time.Hour).UnixMilli(), "prod", "default")}}, "prod", "work",
+			"The AuthProxy CLI answered for another sign-in", []string{`profile "default"`}},
+		{"no environment field", &fakeCLI{res: []RunResult{{Stdout: []byte(`{"accessToken":"x","expiresAt":1,"apiBase":"https://dash.authproxy.app"}`)}}}, "prod", "default",
+			"The AuthProxy CLI answered for another sign-in", []string{MinCLIVersion}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -163,7 +177,7 @@ func TestCheckAPIBase(t *testing.T) {
 			t.Errorf("%s: %v", good, err)
 		}
 	}
-	for _, bad := range []string{"", "dash.authproxy.app", "http://dash.authproxy.app", "https://dash.authproxy.app/api", "https://u@dash.authproxy.app", "ftp://x"} {
+	for _, bad := range []string{"", "dash.authproxy.app", "http://dash.authproxy.app", "https://dash.authproxy.app/api", "https://u@dash.authproxy.app", "ftp://x", "https://dash.authproxy.app#x", "https://dash.authproxy.app#"} {
 		if err := checkAPIBase(bad); err == nil {
 			t.Errorf("%q accepted", bad)
 		}
@@ -176,5 +190,54 @@ func TestCanWrite(t *testing.T) {
 	}
 	if (&Token{Scope: "dashboard:writer"}).CanWrite() {
 		t.Fatal("prefix match")
+	}
+}
+
+func TestTheShellCannotPickAnotherEnvironmentOrProfile(t *testing.T) {
+	t.Setenv("AUTHPROXY_ENV", "staging")
+	t.Setenv("AUTHPROXY_PROFILE", "other")
+	t.Setenv("AUTHPROXY_KEEP_ME", "1")
+	f := &fakeCLI{res: []RunResult{ok(now.Add(time.Hour).UnixMilli())}}
+	if _, err := src(f).Token(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, kv := range f.envs[0] {
+		if strings.HasPrefix(kv, "AUTHPROXY_ENV=") || strings.HasPrefix(kv, "AUTHPROXY_PROFILE=") {
+			t.Fatalf("the CLI inherited %s", kv)
+		}
+	}
+	found := false
+	for _, kv := range f.envs[0] {
+		found = found || kv == "AUTHPROXY_KEEP_ME=1"
+	}
+	if !found {
+		t.Fatal("the rest of the environment must be passed")
+	}
+	if got := strings.Join(f.calls[0], " "); strings.Contains(got, "--staging") || !strings.HasSuffix(got, "--profile default") {
+		t.Fatalf("args %q", got)
+	}
+}
+
+func TestACLIThatHangsIsStopped(t *testing.T) {
+	s := &Source{Environment: "prod", Profile: "default", Timeout: 50 * time.Millisecond,
+		Run: func(ctx context.Context, _ string, _, _ []string) (RunResult, error) {
+			<-ctx.Done()
+			return RunResult{}, ctx.Err()
+		}}
+	start := time.Now()
+	_, err := s.Token(context.Background())
+	e := authErr(t, err)
+	if e.Summary != "The AuthProxy CLI didn't answer" || time.Since(start) > 5*time.Second {
+		t.Fatalf("got %+v after %s", e, time.Since(start))
+	}
+}
+
+func TestExecRunnerPassesExactlyTheGivenEnvironment(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("no sh")
+	}
+	res, err := ExecRunner(context.Background(), "sh", []string{"-c", `printf "%s" "$ONLY"; [ -z "$HOME_X" ] && exit 7`}, []string{"ONLY=yes"})
+	if err != nil || string(res.Stdout) != "yes" || res.ExitCode != 7 {
+		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }

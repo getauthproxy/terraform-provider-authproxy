@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 
 	"github.com/getauthproxy/terraform-provider-authproxy/internal/client"
@@ -83,36 +84,43 @@ func (r *serviceAccountResource) Schema(_ context.Context, _ resource.SchemaRequ
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"organization": schema.StringAttribute{
-				Optional:            true,
-				Computed:            true,
-				MarkdownDescription: "The organization's slug; the provider's `organization` when not set.",
-				PlanModifiers:       replace,
+				Optional: true,
+				Computed: true,
+				MarkdownDescription: "The organization's slug; the provider's `organization` when not set. Changing it, " +
+					"including through the provider's `organization`, replaces the account.",
+				PlanModifiers: replace,
+				Validators:    []validator.String{slugValue()},
 			},
 			"slug": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				MarkdownDescription: "Its slug in the organization (lowercase letters, digits, hyphens); made from `name` when not set. Changing it replaces the account.",
 				PlanModifiers:       replace,
+				Validators:          []validator.String{slugValue()},
 			},
 			"name": schema.StringAttribute{
 				Required:            true,
-				MarkdownDescription: "Display name.",
+				MarkdownDescription: "Display name (1-100 characters, no leading or trailing spaces).",
+				Validators:          []validator.String{trimmedText(1, 100)},
 			},
 			"description": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString(""),
-				MarkdownDescription: "Free text; empty when not set.",
+				MarkdownDescription: "Free text (500 characters at most, no leading or trailing spaces); empty when not set.",
+				Validators:          []validator.String{trimmedText(0, 500)},
 			},
 			"scopes": schema.StringAttribute{
 				Optional:            true,
 				Computed:            true,
 				Default:             stringdefault.StaticString(defaultServiceAccountScopes),
-				MarkdownDescription: "Default scopes of the tokens minted under it, space-separated (`mcp:use` when not set). Existing tokens keep theirs.",
+				MarkdownDescription: "Default scopes of the tokens minted under it, separated by single spaces (`mcp:use` when not set). Existing tokens keep theirs.",
+				Validators:          []validator.String{scopeList()},
 			},
 			"rate_limit_policy": schema.StringAttribute{
 				Optional:            true,
 				MarkdownDescription: "Slug of its own rate-limit policy, which replaces each site's caller policy for this account.",
+				Validators:          []validator.String{slugValue()},
 			},
 			"service_account_id": schema.StringAttribute{
 				Computed:            true,
@@ -144,14 +152,16 @@ func (r *serviceAccountResource) Configure(_ context.Context, req resource.Confi
 	r.data = data
 }
 
-// ModifyPlan fills `organization` from the provider at plan time, so a missing organization fails the plan.
+// ModifyPlan fills `organization` from the provider when the resource doesn't set it, so a missing organization fails
+// the plan, and a change of the provider's organization replaces the account (as the Google provider does for
+// `project`) instead of being ignored.
 func (r *serviceAccountResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	if req.Plan.Raw.IsNull() || r.data == nil {
 		return
 	}
-	var org types.String
-	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("organization"), &org)...)
-	if !org.IsUnknown() && !org.IsNull() && org.ValueString() != "" {
+	var configured types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("organization"), &configured)...)
+	if resp.Diagnostics.HasError() || configured.IsUnknown() || (!configured.IsNull() && configured.ValueString() != "") {
 		return
 	}
 	if r.data.organization == "" {
@@ -159,9 +169,32 @@ func (r *serviceAccountResource) ModifyPlan(ctx context.Context, req resource.Mo
 			"Set `organization` on the resource or on the provider (or AUTHPROXY_ORGANIZATION).")
 		return
 	}
-	if org.IsUnknown() || org.IsNull() {
-		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("organization"), r.data.organization)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("organization"), r.data.organization)...)
+	if req.State.Raw.IsNull() {
+		return
 	}
+	var current types.String
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("organization"), &current)...)
+	if current.ValueString() != r.data.organization {
+		resp.RequiresReplace = append(resp.RequiresReplace, path.Root("organization"))
+		for _, computed := range []string{"id", "service_account_id"} {
+			resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root(computed), types.StringUnknown())...)
+		}
+	}
+}
+
+// goneOrError decides what a 404 on one account means. AuthProxy answers 404 both for a missing account and for an
+// organization the sign-in can't see (another environment or profile, a removed membership): only the first is "gone".
+func (r *serviceAccountResource) goneOrError(ctx context.Context, org string, notFound error) error {
+	err := r.data.client.Do(ctx, http.MethodGet, client.Path("api", org, "service-accounts"), nil, nil, nil)
+	if err == nil {
+		return nil
+	}
+	if client.IsNotFound(err) {
+		return fmt.Errorf("AuthProxy can't find the organization %q for this sign-in (wrong environment or profile, or "+
+			"you are no longer a member): %w. Nothing was changed in state", org, notFound)
+	}
+	return err
 }
 
 // createBody is service_accounts_create's input.
@@ -231,7 +264,7 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 	if !plan.RateLimitPolicy.IsNull() && plan.RateLimitPolicy.ValueString() != "" {
 		if err := r.data.client.Do(ctx, http.MethodPatch, client.Path("api", org, "service-accounts", out.ServiceAccount.Slug), nil, plan.updateBody(), &out); err != nil {
 			addError(&resp.Diagnostics, "Created the service account, but could not set its rate-limit policy", err)
-			// Keep what exists in state, so the next apply fixes it instead of creating a second one.
+			// The account exists: it goes into state, and the error taints it, so the next apply replaces it.
 		}
 	}
 	plan.fromView(org, out.ServiceAccount)
@@ -251,6 +284,10 @@ func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 	var out serviceAccountEnvelope
 	err := r.data.client.Do(ctx, http.MethodGet, client.Path("api", org, "service-accounts", slug), nil, nil, &out)
 	if client.IsNotFound(err) {
+		if orgErr := r.goneOrError(ctx, org, err); orgErr != nil {
+			addError(&resp.Diagnostics, "Could not read the service account", orgErr)
+			return
+		}
 		resp.State.RemoveResource(ctx)
 		return
 	}
@@ -293,7 +330,11 @@ func (r *serviceAccountResource) Delete(ctx context.Context, req resource.Delete
 	org, slug := state.Organization.ValueString(), state.Slug.ValueString()
 	// ADR-059 §4.1: the delete's `confirm` names the target again (the slug).
 	err := r.data.client.Do(ctx, http.MethodDelete, client.Path("api", org, "service-accounts", slug), url.Values{"confirm": {slug}}, nil, nil)
-	if err != nil && !client.IsNotFound(err) {
+	if client.IsNotFound(err) {
+		// Already gone counts as deleted, but only when the organization itself is visible to this sign-in.
+		err = r.goneOrError(ctx, org, err)
+	}
+	if err != nil {
 		addError(&resp.Diagnostics, "Could not delete the service account", err)
 	}
 }

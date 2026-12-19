@@ -25,6 +25,8 @@ type fakeAPI struct {
 	requests []string                  // "METHOD path?query body"
 	bodies   []map[string]any
 	token    string
+	// orgHidden: the sign-in can't see the organization (another environment, profile or a removed membership).
+	orgHidden bool
 }
 
 func newFakeAPI() *fakeAPI {
@@ -45,7 +47,7 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
-	if len(parts) < 3 || parts[0] != "api" || parts[1] != "acme" || parts[2] != "service-accounts" {
+	if f.orgHidden || len(parts) < 3 || parts[0] != "api" || parts[1] != "acme" || parts[2] != "service-accounts" {
 		w.WriteHeader(404)
 		_, _ = io.WriteString(w, `{"message":"Organization not found","code":"not_found"}`)
 		return
@@ -55,6 +57,12 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode(v)
 	}
 	switch {
+	case len(parts) == 3 && r.Method == http.MethodGet:
+		list := []any{}
+		for _, v := range f.accounts {
+			list = append(list, v)
+		}
+		reply(200, map[string]any{"serviceAccounts": list})
 	case len(parts) == 3 && r.Method == http.MethodPost:
 		slug, _ := body["slug"].(string)
 		if slug == "" {
@@ -175,6 +183,7 @@ func newHarness(t *testing.T) *harness {
 	must(t, os.WriteFile(cli, []byte(`#!/bin/sh
 d="$(dirname "$0")"
 echo "$@" >> "$d/args"
+echo "env=${AUTHPROXY_ENV-unset} profile=${AUTHPROXY_PROFILE-unset}" >> "$d/envs"
 [ -f "$d/stderr" ] && cat "$d/stderr" >&2
 [ -f "$d/stdout" ] && cat "$d/stdout"
 exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
@@ -412,5 +421,103 @@ func TestEndToEndOrganizationIsRequiredSomewhere(t *testing.T) {
 	code, out := h.tf(dir, "plan", "-input=false")
 	if code == 0 || !strings.Contains(out, "No organization") {
 		t.Fatalf("want the organization error (%d):\n%s", code, out)
+	}
+}
+
+func TestEndToEndTheShellCannotRedirectTheSignIn(t *testing.T) {
+	h := newHarness(t)
+	// The configuration says prod and profile ci; the shell says staging and profile other. The configuration wins,
+	// and the CLI never sees the shell's values.
+	h.env = append(h.env, "AUTHPROXY_ENV=staging", "AUTHPROXY_PROFILE=other")
+	dir := t.TempDir()
+	writeConfig(t, dir, saMinimal)
+	cfg, _ := os.ReadFile(filepath.Join(dir, "main.tf"))
+	must(t, os.WriteFile(filepath.Join(dir, "main.tf"), []byte(strings.Replace(string(cfg), `profile = "ci"`, `profile = "ci"
+  environment = "prod"`, 1)), 0o600))
+	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false"); code != 0 {
+		t.Fatalf("apply (%d):\n%s", code, out)
+	}
+	envs, _ := os.ReadFile(filepath.Join(h.cliDir, "envs"))
+	for _, line := range strings.Split(strings.TrimSpace(string(envs)), "\n") {
+		if line != "env=unset profile=unset" {
+			t.Fatalf("the CLI saw the shell's selection: %q", line)
+		}
+	}
+	args, _ := os.ReadFile(filepath.Join(h.cliDir, "args"))
+	if strings.Contains(string(args), "--staging") || strings.Contains(string(args), "other") {
+		t.Fatalf("args: %s", args)
+	}
+}
+
+func TestEndToEndAHiddenOrganizationIsAnErrorNotADeletion(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, saMinimal)
+	h.api.mu.Lock()
+	h.api.orgHidden = true
+	h.api.mu.Unlock()
+	code, out := h.tf(dir, "plan", "-input=false")
+	flat := strings.Join(strings.Fields(out), " ")
+	if code == 0 || !strings.Contains(flat, `can't find the organization "acme"`) || strings.Contains(out, "will be created") {
+		t.Fatalf("want an error, not a re-create (%d):\n%s", code, out)
+	}
+	code, out = h.tf(dir, "destroy", "-auto-approve", "-input=false", "-refresh=false")
+	if code == 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), `can't find the organization "acme"`) {
+		t.Fatalf("a delete that hits a hidden organization must fail (%d):\n%s", code, out)
+	}
+	_, out = h.tf(dir, "state", "list")
+	if !strings.Contains(out, "authproxy_service_account.ci") {
+		t.Fatalf("the account must stay in state:\n%s", out)
+	}
+}
+
+func TestEndToEndDeletingAnAccountThatIsAlreadyGoneSucceeds(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, saMinimal)
+	h.api.mu.Lock()
+	delete(h.api.accounts, "ci")
+	h.api.mu.Unlock()
+	if code, out := h.tf(dir, "destroy", "-auto-approve", "-input=false", "-refresh=false"); code != 0 {
+		t.Fatalf("destroy (%d):\n%s", code, out)
+	}
+	if del, _ := h.api.lastRequest("DELETE"); !strings.HasPrefix(del, "DELETE /api/acme/service-accounts/ci?confirm=ci") {
+		t.Fatalf("delete: %s", del)
+	}
+}
+
+func TestEndToEndValuesTheServerWouldNormaliseAreRefusedInThePlan(t *testing.T) {
+	h := newHarness(t)
+	for _, c := range []struct{ attr, msg string }{
+		{`scopes = "mcp:use  api:deploy"`, "single spaces"},
+		{`scopes = " mcp:use"`, "single spaces"},
+		{`description = "trailing "`, "whitespace"},
+		{`name = " CI"`, "whitespace"},
+		{`rate_limit_policy = "Not A Slug"`, "lowercase"},
+	} {
+		dir := t.TempDir()
+		cfg := strings.Replace(saMinimal, "  name = \"CI\"\n", "  name = \"CI\"\n  "+c.attr+"\n", 1)
+		if strings.HasPrefix(c.attr, "name") {
+			cfg = strings.Replace(saMinimal, "  name = \"CI\"\n", "  "+c.attr+"\n", 1)
+		}
+		writeConfig(t, dir, cfg)
+		code, out := h.tf(dir, "plan", "-input=false")
+		if code == 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), c.msg) {
+			t.Fatalf("%s: want a plan error mentioning %q (%d):\n%s", c.attr, c.msg, code, out)
+		}
+	}
+	if h.api.count("POST") != 0 {
+		t.Fatal("nothing must be sent")
+	}
+}
+
+func TestEndToEndChangingTheProvidersOrganizationReplaces(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, saMinimal)
+	h.env = append(h.env, "AUTHPROXY_ORGANIZATION=other")
+	code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false")
+	if code != 2 || !strings.Contains(out, "must be replaced") || !strings.Contains(out, `"acme" -> "other"`) {
+		t.Fatalf("want a replacement (%d):\n%s", code, out)
 	}
 }
