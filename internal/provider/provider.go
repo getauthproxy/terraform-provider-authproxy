@@ -24,6 +24,12 @@ var (
 	slugRE    = regexp.MustCompile(`^[a-z0-9]$|^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$`)
 )
 
+// validProfile is the CLI's rule (`store::valid_profile`): `true` and `false` are reserved there, so the CLI would refuse
+// them with a usage error that reads like an old CLI.
+func validProfile(p string) bool {
+	return profileRE.MatchString(p) && p != "true" && p != "false"
+}
+
 // New returns the provider factory for providerserver.
 func New(version string) func() provider.Provider {
 	return func() provider.Provider { return &authproxyProvider{version: version} }
@@ -101,8 +107,8 @@ func (p *authproxyProvider) Configure(ctx context.Context, req provider.Configur
 		resp.Diagnostics.AddError("Invalid environment", fmt.Sprintf("environment must be prod or staging, not %q.", env))
 	}
 	profile := pick(cfg.Profile, "AUTHPROXY_PROFILE", "default")
-	if !profileRE.MatchString(profile) {
-		resp.Diagnostics.AddError("Invalid profile", fmt.Sprintf("profile %q: use 1-32 lowercase letters, digits, '_' or '-'.", profile))
+	if !validProfile(profile) {
+		resp.Diagnostics.AddError("Invalid profile", fmt.Sprintf("profile %q: use 1-32 lowercase letters, digits, '_' or '-' (not true or false).", profile))
 	}
 	org := pick(cfg.Organization, "AUTHPROXY_ORGANIZATION", "")
 	if org != "" && !slugRE.MatchString(org) {

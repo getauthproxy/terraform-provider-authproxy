@@ -11,6 +11,12 @@ second, a module only for a large job we would do worse. Indirect modules come f
 Pulled in by the framework, not imported directly: `terraform-plugin-go` (the protocol types), `terraform-plugin-log`,
 `go-plugin`, gRPC and protobuf.
 
+Indirect modules raised above the framework's choice (an `// indirect` require in `go.mod`), each with its reason:
+
+| Module | Version | Why |
+|---|---|---|
+| `golang.org/x/net` | v0.64.0 | govulncheck: GO-2026-6611, -6612, -6617, -7051, -7052 in v0.48.0 (the framework's gRPC stack), reachable from the provider. Raising it also raised `golang.org/x/sys` and `golang.org/x/text`. Drop the line once the framework requires a fixed version. |
+
 Not used, on purpose:
 - `terraform-plugin-testing`: the end-to-end tests run the real `terraform` binary with `os/exec` and a fake API on
   `net/http/httptest`, which needs no extra module.
