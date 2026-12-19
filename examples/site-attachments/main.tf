@@ -8,7 +8,12 @@ provider "authproxy" {
   organization = "acme"
 }
 
-# The site "agents" (an MCP site) is made in the dashboard or with the CLI until authproxy_site exists.
+resource "authproxy_site" "agents" {
+  slug        = "agents"
+  name        = "Agents"
+  site_type   = "mcp"
+  backend_url = "https://agents.example.com/mcp"
+}
 
 resource "authproxy_mcp_server" "wiki" {
   name = "Wiki"
@@ -16,7 +21,7 @@ resource "authproxy_mcp_server" "wiki" {
 }
 
 resource "authproxy_site_mcp_server" "wiki" {
-  site       = "agents"
+  site       = authproxy_site.agents.slug
   mcp_server = authproxy_mcp_server.wiki.slug
   namespace  = "wiki"
 }
@@ -27,13 +32,13 @@ resource "authproxy_rate_limit_policy" "tools" {
 }
 
 resource "authproxy_site_tool_rate_limit_policy" "wiki" {
-  site   = "agents"
+  site   = authproxy_site.agents.slug
   tool   = "${authproxy_site_mcp_server.wiki.namespace}__*"
   policy = authproxy_rate_limit_policy.tools.slug
 }
 
 resource "authproxy_site_identity_provider" "github" {
-  site              = "agents"
+  site              = authproxy_site.agents.slug
   identity_provider = "github"
 
   # Replacing a site's only provider: attach the new one before detaching the old.

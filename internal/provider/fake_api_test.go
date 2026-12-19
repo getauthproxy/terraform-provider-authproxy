@@ -30,6 +30,11 @@ type fakeAPI struct {
 	oldSiteViews bool
 	// exchangeUsers: identity providers whose users' tokens something exchanges (retainUserTokens can't go off).
 	exchangeUsers map[string]bool
+	// idJagOff: the dashboard's ID_JAG switch is off (turning ID-JAG on answers 409 id_jag_disabled).
+	idJagOff bool
+	// member: the caller is a member (lib/permissions.ts: sites:create and sites:edit, not sites:delete nor the
+	// owner/admin site switches).
+	member bool
 }
 
 func newFakeAPI(org string) *fakeAPI {

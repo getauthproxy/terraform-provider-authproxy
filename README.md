@@ -220,6 +220,49 @@ resource "authproxy_registered_client" "cli" {
 - Output: `client_id`. A client still attached to a site can't be deleted (`in_use`); a destroy needs the `sites:delete`
   permission (owners and admins), as in the dashboard, and revokes the client's tokens.
 
+### `authproxy_site`
+
+```hcl
+resource "authproxy_site" "admin" {
+  slug        = "admin"
+  name        = "Admin panel"
+  backend_url = "https://admin.internal.example.com"
+
+  session_duration = 28800
+  access_requests  = true
+}
+```
+
+- One of `backend_url` (reachable from the internet), `template` (`sample_app`, `public_mcp`, `openapi_petstore`: a site
+  that needs no backend) or `tunnel = { local_url_hint = "http://localhost:3000" }` (an app on your machine, through
+  AuthProxy Tunnel). Moving between `backend_url` and `tunnel` is an in-place change. `template` (and `template_option`)
+  is used at create only: to move a template site to your own backend, remove `template` and set `backend_url` (in
+  place); a later change of `template` changes nothing (a warning says so).
+- `site_type` `web` (default), `mcp` or `api`; a template decides it (leave it out). Changing the type is in place and is
+  written first (to `web`, right after the backend, which must then be an origin): leaving `mcp` turns MCP Apps off,
+  `web` turns ID-JAG off; Code Mode stays as it is. `enabled = false` is written first (a new site never serves),
+  `enabled = true` last.
+- Settings not set go back to AuthProxy's defaults (`enabled` true, sessions 86400 s / refresh / 604800 s, client
+  registration on for any host, attributes trusted 8 hours, MCP Apps / ID-JAG / access requests off).
+  `identity_assertion` not set is left to AuthProxy (`none`, or the template's); `header_name`, `audience`,
+  `ttl_seconds` and `algorithm` are for `method = "signed_jwt"` only. Only the settings that changed are written, one
+  call per group.
+- If a setting is refused right after the create (`mcp_apps`, `id_jag` and `access_requests` are for owners and admins;
+  ID-JAG can be off on a deployment), the new site is deleted again and nothing is kept, so the next apply creates it
+  afresh. A member can't delete a site: the error then names the site to delete in the dashboard (or to import).
+- The name is fixed at creation: a change is a plan error; keep it, or change the slug to replace the site. `slug` and
+  `organization` replace the site, which deletes it and signs everyone out.
+- A new site gets the built-ins in `initial_identity_providers` (default `google`, `github`; used at create only) and its
+  own `<slug>-access` access policy allowing whoever created it. Manage the providers with
+  `authproxy_site_identity_provider` (it adopts the built-ins). After an import, the first apply records
+  `initial_identity_providers` from the configuration (no call). The `<slug>-access` policy isn't managed here; AuthProxy
+  deletes it with the site unless another site uses it.
+- Not yet here: backend authentication and Code Mode (they can depend on attachments, which depend on the site), path
+  rules and MCP tool rules: the dashboard or the CLI until their resources come. Read only: `backend_auth_method`,
+  `code_mode`; outputs `url`, `subdomain`, `site_id`.
+- Destroy deletes the site (confirmed with its name): its configuration, sessions and tokens go. Import by id
+  (`<organization>/<slug>`) or identity.
+
 ### Site attachments
 
 `authproxy_site_identity_provider`, `authproxy_site_access_policy`, `authproxy_site_service_account`,
@@ -256,7 +299,8 @@ resource "authproxy_site_rate_limit_policy" "callers" {
 - `-replace` (or a taint) of an attachment that has `create_before_destroy`: the new instance attaches the same key
   before the old one is destroyed. A built-in identity provider is adopted and stays (the old instance doesn't detach
   what its replacement holds); anything else fails as "Already attached": replace it without `create_before_destroy`.
-- The provider attaches and detaches one at a time per site (older AuthProxy versions check, then write).
+- The provider attaches and detaches one at a time per site (older AuthProxy versions check, then write). The lock is
+  per provider process: two provider aliases on one organization don't share it (current AuthProxy is race-safe anyway).
 - Permissions: every attach and detach needs `dashboard:write` and the `sites:edit` permission (owners, admins,
   members); a viewer's plan works, its apply is refused.
 
