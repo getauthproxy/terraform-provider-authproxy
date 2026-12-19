@@ -26,6 +26,8 @@ type fakeAPI struct {
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
 	seq   int // a counter for the ids the fake mints
+	// oldSiteViews: site views as a dashboard before 2026-12-19 answered them (no attachmentEnabled).
+	oldSiteViews bool
 	// exchangeUsers: identity providers whose users' tokens something exchanges (retainUserTokens can't go off).
 	exchangeUsers map[string]bool
 }

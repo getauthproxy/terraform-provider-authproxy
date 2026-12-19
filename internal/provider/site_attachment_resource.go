@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -107,6 +108,8 @@ var (
 type attachmentState struct {
 	found         bool
 	position      int64
+	count         int  // attachments of this kind on the site (ordered kinds)
+	tooOld        bool // the site view lacks a field this provider reads (a dashboard older than the provider)
 	policy        string
 	namespace     string
 	enabled       bool
@@ -155,7 +158,7 @@ func (k attachmentKind) find(v siteAttachmentsView, key string) attachmentState 
 	inList := func(list []siteRef) attachmentState {
 		for i, e := range list {
 			if e.Slug == key {
-				return attachmentState{found: true, position: int64(i)}
+				return attachmentState{found: true, position: int64(i), count: len(list)}
 			}
 		}
 		return attachmentState{}
@@ -172,12 +175,12 @@ func (k attachmentKind) find(v siteAttachmentsView, key string) attachmentState 
 	case "site_mcp_server":
 		for i, e := range v.MCPServers {
 			if e.Slug == key {
-				enabled := e.Enabled
-				if e.AttachmentEnabled != nil {
-					enabled = *e.AttachmentEnabled
+				if e.AttachmentEnabled == nil {
+					// `enabled` is the effective switch (the server's too): never read it as the attachment's.
+					return attachmentState{found: true, tooOld: true}
 				}
-				return attachmentState{found: true, position: int64(i), namespace: e.Namespace, enabled: enabled,
-					filter: e.ToolFilterOverride, requiredScope: e.RequiredScopeOverride}
+				return attachmentState{found: true, position: int64(i), count: len(v.MCPServers), namespace: e.Namespace,
+					enabled: *e.AttachmentEnabled, filter: e.ToolFilterOverride, requiredScope: e.RequiredScopeOverride}
 			}
 		}
 	case "site_rate_limit_policy":
@@ -221,7 +224,9 @@ func (r *siteAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequ
 			PlanModifiers: []planmodifier.Int64{int64planmodifier.UseStateForUnknown()},
 			MarkdownDescription: "0-based place among the site's attachments of this kind (sign-in button / display / federation " +
 				"order); the others shift. Not set: added last, and Terraform leaves the order alone (the attribute then shows the " +
-				"current place). Give every attachment of a site that sets it a distinct position, or they keep moving one another."}
+				"current place). Give positioned siblings distinct positions and chain them with `depends_on` in ascending order " +
+				"(AuthProxy places each one when it is attached, so the order of the attaches decides). A position past the end, " +
+				"or left by removing a sibling below it, stays as written while the attachment is last."}
 	}
 	if k.policy {
 		attrs["policy"] = schema.StringAttribute{Required: true, Validators: []validator.String{slugValue()},
@@ -275,6 +280,43 @@ func (r *siteAttachmentResource) Configure(_ context.Context, req resource.Confi
 
 func (r *siteAttachmentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	planOrganization(ctx, r.data, req, resp)
+	if r.kind.typeName != "site_identity_provider" || req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
+		return
+	}
+	// A replacement detaches first (unless create_before_destroy): AuthProxy refuses to detach a web site's last
+	// provider, so a site with only this one would end up offering both.
+	var site, key, oldSite, oldKey types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("site"), &site)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("identity_provider"), &key)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("site"), &oldSite)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("identity_provider"), &oldKey)...)
+	if !site.Equal(oldSite) || !key.Equal(oldKey) {
+		resp.Diagnostics.AddWarning("Replacing a site's identity provider",
+			fmt.Sprintf("If %q is the only identity provider of web site %q, AuthProxy refuses to detach it before another "+
+				"one is attached: it stays on the site, beside the new one. Add `lifecycle { create_before_destroy = true }` "+
+				"to this resource to attach the new provider first.", oldKey.ValueString(), oldSite.ValueString()))
+	}
+}
+
+// siteLocks serialises this provider's attaches and detaches per site: AuthProxy's read-then-write attach / detach
+// (positions, the last-identity-provider guard) are not atomic, and Terraform applies resources in parallel.
+var siteLocks sync.Map // "<org>/<site>" → *sync.Mutex
+
+func lockSite(org, site string) func() {
+	m, _ := siteLocks.LoadOrStore(org+"/"+site, &sync.Mutex{})
+	mu := m.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+const errTooOld = "The site view has no attachmentEnabled for MCP servers: the AuthProxy dashboard is older than this provider " +
+	"(it needs the dashboard of 2026-12-19 or later)."
+
+// readSite: the site view (a 404 is returned as is).
+func (r *siteAttachmentResource) readSite(ctx context.Context, org, site string) (siteAttachmentsView, error) {
+	var out siteEnvelope
+	err := r.data.client.Do(ctx, http.MethodGet, client.Path("api", org, "sites", site), nil, nil, &out)
+	return out.Site, err
 }
 
 // attachmentValues: the attributes of a plan or state (the ones a kind doesn't have stay null).
@@ -397,6 +439,23 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, c
 	if r.kind.position {
 		diags.Append(config.GetAttribute(ctx, path.Root("position"), &configured)...)
 	}
+	defer lockSite(v.org, v.site)()
+	if what == "create" {
+		// Never take over an attachment made outside Terraform: attaching again would overwrite its settings (another
+		// scope's policy, MCP overrides). The built-in identity providers a new site starts with are the exception.
+		current, err := r.readSite(ctx, v.org, v.site)
+		if err != nil {
+			addError(diags, "Could not create the attachment", err)
+			return
+		}
+		builtIn := r.kind.typeName == "site_identity_provider" && (v.key == "google" || v.key == "github" || v.key == "microsoft")
+		if r.kind.find(current, v.key).found && !builtIn {
+			diags.AddError("Already attached",
+				fmt.Sprintf("%q is already attached to site %q (%s). Import it to manage it with Terraform: terraform import "+
+					"<address> %s/%s/%s", v.key, v.site, r.kind.keyAttr, v.org, v.site, v.key))
+			return
+		}
+	}
 	var out siteEnvelope
 	if err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "attach"), nil, r.body(ctx, v, configured), &out); err != nil {
 		addError(diags, "Could not "+what+" the attachment", err)
@@ -405,6 +464,10 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, c
 	found := r.kind.find(out.Site, v.key)
 	if !found.found {
 		diags.AddError("Could not "+what+" the attachment", fmt.Sprintf("AuthProxy answered without %q on site %q.", v.key, v.site))
+		return
+	}
+	if found.tooOld {
+		diags.AddError("Could not "+what+" the attachment", errTooOld)
 		return
 	}
 	// The plan's values, then what AuthProxy assigned (the namespace) or normalised; the position stays as planned (a
@@ -439,8 +502,7 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 	if resp.Diagnostics.Append(d...); resp.Diagnostics.HasError() {
 		return
 	}
-	var out siteEnvelope
-	err := r.data.client.Do(ctx, http.MethodGet, client.Path("api", v.org, "sites", v.site), nil, nil, &out)
+	site, err := r.readSite(ctx, v.org, v.site)
 	if client.IsNotFound(err) {
 		if orgErr := goneOrError(ctx, r.data.client, v.org, orgProbe, err); orgErr != nil {
 			addError(&resp.Diagnostics, "Could not read the attachment", orgErr)
@@ -453,10 +515,20 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 		addError(&resp.Diagnostics, "Could not read the attachment", err)
 		return
 	}
-	found := r.kind.find(out.Site, v.key)
+	found := r.kind.find(site, v.key)
 	if !found.found {
 		resp.State.RemoveResource(ctx)
 		return
+	}
+	if found.tooOld {
+		resp.Diagnostics.AddError("Could not read the attachment", errTooOld)
+		return
+	}
+	// A position that can't be met keeps its configured value while the attachment sits where that position puts it,
+	// at min(position, count-1): last (past the end, or a sibling removed below it). Anything else is drift.
+	if prior := v.position; r.kind.position && !prior.IsNull() && !prior.IsUnknown() &&
+		found.position == min(prior.ValueInt64(), int64(found.count-1)) {
+		found.position = prior.ValueInt64()
 	}
 	resp.Diagnostics.Append(r.setFromSite(ctx, &resp.State, found, true)...)
 	resp.Diagnostics.Append(r.setIdentity(ctx, resp.Identity, v.org, v.site, v.key)...)
@@ -467,7 +539,9 @@ func (r *siteAttachmentResource) Delete(ctx context.Context, req resource.Delete
 	if resp.Diagnostics.Append(d...); resp.Diagnostics.HasError() {
 		return
 	}
+	unlock := lockSite(v.org, v.site)
 	err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "detach"), nil, map[string]any{r.kind.keyInput: v.key}, nil)
+	unlock()
 	var apiErr *client.APIError
 	switch {
 	case err == nil:
@@ -480,7 +554,8 @@ func (r *siteAttachmentResource) Delete(ctx context.Context, req resource.Delete
 		resp.Diagnostics.AddWarning("The identity provider stays on the site",
 			fmt.Sprintf("AuthProxy keeps the last identity provider of web site %q (nobody could sign in without one), so %q "+
 				"stays attached and is only removed from Terraform's state. It goes with the site, or attach another provider "+
-				"and detach it.", v.site, v.key))
+				"and detach it. To replace a site's only provider, give the attachment `lifecycle { create_before_destroy = "+
+				"true }` so the new one is attached first.", v.site, v.key))
 	default:
 		addError(&resp.Diagnostics, "Could not delete the attachment", err)
 	}

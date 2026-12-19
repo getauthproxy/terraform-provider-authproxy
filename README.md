@@ -245,9 +245,37 @@ resource "authproxy_site_rate_limit_policy" "callers" {
 - Changing the site or the key replaces the attachment; its settings (`position`, `policy`, the MCP `namespace`,
   `enabled` and overrides) change in place by attaching again. Detached outside Terraform: the next plan attaches it again.
 - `position` (identity providers, access policies, MCP servers): sent only when set; not set, the attachment goes last and
-  Terraform leaves the order alone (the attribute shows the current place).
+  Terraform leaves the order alone (the attribute shows the current place). AuthProxy places an attachment when it is
+  attached, so chain positioned siblings with `depends_on` in ascending order (below). A position past the end, or left by
+  removing a sibling below it, stays as written while the attachment is last.
+- A create never takes over an attachment made outside Terraform (attaching again would overwrite its settings): it fails
+  and names the `terraform import` command. Exception: the built-in identity providers a new site starts with are adopted.
 - A web site keeps at least one identity provider: destroying the last one removes it from state with a warning and it
-  stays on the site. A new site already has the built-ins it was created with; attaching one of them adopts it.
+  stays on the site. To replace a site's only provider, use `lifecycle { create_before_destroy = true }` (below), or the
+  old one stays beside the new one.
+- The provider attaches and detaches one at a time per site (AuthProxy's attach and detach are read-then-write).
+- Permissions: every attach and detach needs `dashboard:write` and the `sites:edit` permission (owners, admins,
+  members); a viewer's plan works, its apply is refused.
+
+```hcl
+resource "authproxy_site_identity_provider" "github" {
+  site              = "admin"
+  identity_provider = "github"
+  position          = 0
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "authproxy_site_identity_provider" "google" {
+  site              = "admin"
+  identity_provider = "google"
+  position          = 1
+
+  depends_on = [authproxy_site_identity_provider.github]
+}
+```
 - AuthProxy's own site rules apply at apply time: service accounts, registered clients and rate limits on MCP / API sites,
   MCP servers on MCP sites, tool limits on a federated MCP site with that namespace.
 

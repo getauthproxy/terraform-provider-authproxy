@@ -28,14 +28,17 @@ resource "authproxy_rate_limit_policy" "tools" {
 
 resource "authproxy_site_tool_rate_limit_policy" "wiki" {
   site   = "agents"
-  tool   = "wiki__*"
+  tool   = "${authproxy_site_mcp_server.wiki.namespace}__*"
   policy = authproxy_rate_limit_policy.tools.slug
-
-  depends_on = [authproxy_site_mcp_server.wiki]
 }
 
 resource "authproxy_site_identity_provider" "github" {
   site              = "agents"
   identity_provider = "github"
   position          = 0
+
+  # Replacing a site's only provider: attach the new one before detaching the old.
+  lifecycle {
+    create_before_destroy = true
+  }
 }

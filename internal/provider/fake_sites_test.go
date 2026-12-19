@@ -33,7 +33,7 @@ type fakeSite struct {
 
 var fakeNamespaceRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
-func (s *fakeSite) view(servers map[string]*fakeMCPServer) map[string]any {
+func (s *fakeSite) view(servers map[string]*fakeMCPServer, old bool) map[string]any {
 	refs := func(slugs []string) []any {
 		out := []any{}
 		for _, x := range slugs {
@@ -48,6 +48,12 @@ func (s *fakeSite) view(servers map[string]*fakeMCPServer) map[string]any {
 		attached = append(attached, map[string]any{"slug": a.slug, "name": a.slug, "namespace": a.namespace, "enabled": on,
 			"identityHeaders": false, "signedJwt": false, "toolRules": nil, "attachmentEnabled": a.enabled,
 			"toolFilterOverride": a.filter, "requiredScopeOverride": a.scope})
+		if old {
+			m := attached[len(attached)-1].(map[string]any)
+			delete(m, "attachmentEnabled")
+			delete(m, "toolFilterOverride")
+			delete(m, "requiredScopeOverride")
+		}
 	}
 	limit := func(scope string) any {
 		if p, ok := s.limits[scope]; ok {
@@ -112,13 +118,13 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		s := &fakeSite{slug: slug, siteType: siteType, idps: []string{"google", "github"}, policies: []string{slug + "-access"},
 			limits: map[string]string{}, toolPolicy: map[string]string{}}
 		f.siteMap[slug] = s
-		reply(200, map[string]any{"success": true, "site": s.view(f.servers)})
+		reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews)})
 		return
 	}
 	if len(parts) == 3 && r.Method == http.MethodGet {
 		list := []any{}
 		for _, s := range f.siteMap {
-			list = append(list, s.view(f.servers))
+			list = append(list, s.view(f.servers, f.oldSiteViews))
 		}
 		reply(200, map[string]any{"sites": list})
 		return
@@ -132,11 +138,11 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		refuse(404, "not_found", "Site not found")
 		return
 	}
-	done := func() { reply(200, map[string]any{"success": true, "site": s.view(f.servers)}) }
+	done := func() { reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews)}) }
 	if len(parts) == 4 {
 		switch r.Method {
 		case http.MethodGet:
-			reply(200, map[string]any{"site": s.view(f.servers)})
+			reply(200, map[string]any{"site": s.view(f.servers, f.oldSiteViews)})
 		case http.MethodDelete:
 			delete(f.siteMap, s.slug)
 			reply(200, map[string]any{"success": true})
