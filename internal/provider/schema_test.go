@@ -79,3 +79,37 @@ func TestIdentityProviderTokenExchangeSchema(t *testing.T) {
 		t.Errorf("the attribute types (%d) must match the schema (%d)", len(tokenExchangeAttrTypes), len(block.Attributes))
 	}
 }
+
+// authproxy_mcp_server: every attribute documented; only token_wo is write-only or sensitive; what AuthProxy assigns is
+// computed only; kind, organization and slug replace the server.
+func TestMCPServerSchemaShape(t *testing.T) {
+	resp := &resource.SchemaResponse{}
+	newMCPServerResource().Schema(context.Background(), resource.SchemaRequest{}, resp)
+	for name, a := range resp.Schema.Attributes {
+		if a.GetMarkdownDescription() == "" {
+			t.Errorf("%s: no description", name)
+		}
+		if (a.IsWriteOnly() || a.IsSensitive()) != (name == "token_wo") {
+			t.Errorf("%s: write-only %v, sensitive %v", name, a.IsWriteOnly(), a.IsSensitive())
+		}
+	}
+	for _, name := range []string{"id", "mcp_server_id"} {
+		if a := resp.Schema.Attributes[name]; !a.IsComputed() || a.IsOptional() || a.IsRequired() {
+			t.Errorf("%s: must be computed only", name)
+		}
+	}
+	for _, name := range []string{"organization", "slug", "kind"} {
+		replaces := false
+		for _, m := range resp.Schema.Attributes[name].(schema.StringAttribute).PlanModifiers {
+			if strings.Contains(m.Description(context.Background()), "destroy and recreate") {
+				replaces = true
+			}
+		}
+		if !replaces {
+			t.Errorf("%s: a change must replace the server", name)
+		}
+	}
+	if v := resp.Schema.Attributes["token_wo_version"]; v.IsWriteOnly() || !v.IsOptional() {
+		t.Errorf("token_wo_version: a plain optional number, kept in state")
+	}
+}

@@ -107,7 +107,7 @@ const hiddenOrgSlug = "tf-contract-no-such-org"
 // managedCollections: the collections this provider has resources for. Contract mode refuses to start on an
 // organization that already holds any of their entities (built-ins aside): its cleanup deletes what the provider
 // created, so it must never share an organization with real data.
-var managedCollections = []string{"service-accounts", "identity-providers", "access-policies", "rate-limit-policies"}
+var managedCollections = []string{"service-accounts", "identity-providers", "access-policies", "rate-limit-policies", "mcp-servers"}
 
 // contractURL checks AUTHPROXY_CONTRACT_URL: a loopback http(s) URL only (the harness acts as an owner there).
 func contractURL(base string) (*url.URL, error) {
@@ -475,7 +475,11 @@ func (h *harness) setInUse(collection, inputKey, slug string, inUse bool) {
 	}
 	if h.site == "" {
 		h.site = siteSlug(h.t.Name())
-		h.mustCall(http.MethodPost, h.path("sites"), map[string]any{"name": h.site, "slug": h.site, "backendUrl": "https://example.com"})
+		body := map[string]any{"name": h.site, "slug": h.site, "backendUrl": "https://example.com"}
+		if collection == "mcp-servers" {
+			body["siteType"] = "mcp" // MCP servers attach to federated sites only (422 wrong_site_type otherwise)
+		}
+		h.mustCall(http.MethodPost, h.path("sites"), body)
 		site := h.site
 		h.t.Cleanup(func() {
 			h.call(http.MethodDelete, h.path("sites/"+site+"?confirm="+site), nil)
