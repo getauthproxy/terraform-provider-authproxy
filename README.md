@@ -4,7 +4,7 @@ Manage [AuthProxy](https://authproxy.app) as code: sites, identity providers, ac
 MCP servers, rate-limit policies and their attachments. Apache-2.0.
 
 > **Status: in development.** Not published on the Terraform Registry yet. It has the provider, sign-in,
-> `authproxy_service_account` and `authproxy_identity_provider`; the other resources follow. Design: AuthProxy ADR-067.
+> `authproxy_service_account`, `authproxy_identity_provider` and `authproxy_access_policy`; the other resources follow. Design: AuthProxy ADR-067.
 
 ## Sign-in: no token to configure
 
@@ -114,6 +114,32 @@ resource "authproxy_identity_provider" "okta" {
   can't be repaired from Terraform until token exchange is managed: change it in the dashboard.
 - After an import, state has no `client_secret_wo_version`: the first apply sets it and sends the secret once.
 - A provider still attached to a site can't be deleted (AuthProxy answers `in_use`): detach it first.
+
+### `authproxy_access_policy`
+
+One rule: `effect` (`allow`, the default, or `deny`) and `rules`, whose conditions must all hold (values inside one
+condition are alternatives). See [examples/access-policy](examples/access-policy/main.tf).
+
+```hcl
+resource "authproxy_access_policy" "engineering" {
+  name  = "Engineering"
+  rules = {
+    domains                    = ["acme.com"]
+    require_identity_providers = [{ identity_provider = "okta" }]
+    groups                     = { identity_provider = "okta", groups = ["eng"] }
+    ip_ranges                  = { in = ["203.0.113.0/24"] }
+  }
+}
+```
+
+- Conditions: `emails`, `domains` (lowercase; `*` alone admits every signed-in user), `require_identity_providers`
+  (with Entra `tenants` for the built-in `microsoft`), `service_accounts`, `ip_ranges` and `countries` (`in` or
+  `not_in`), `groups`, `claim` (string values only in this version), `github` (`orgs`, `teams`).
+- A condition removed from the configuration is removed from the policy; lists go back to empty.
+- A policy whose stored rules this version can't express (a number or boolean claim value, rules a newer AuthProxy
+  added) is refused at read time instead of being rewritten: manage it in the dashboard.
+- Outputs: `allows_everyone`, `warnings` (AuthProxy's warnings about the rule).
+- A change applies to every site the policy is attached to. A policy still attached can't be deleted (`in_use`).
 
 ## Development
 

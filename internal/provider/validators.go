@@ -202,6 +202,24 @@ func notBuiltInIdP() stringRule {
 	}
 }
 
+// lowerTrimmed: lowercase, no surrounding whitespace, 1..max characters (AuthProxy lowercases and trims these).
+func lowerTrimmed(max int) stringRule {
+	return stringRule{
+		desc: "lowercase text",
+		check: func(v string) string {
+			switch {
+			case v == "" || len(v) > max:
+				return fmt.Sprintf("must be 1-%d characters", max)
+			case strings.TrimSpace(v) != v:
+				return "must not start or end with whitespace (AuthProxy trims it)"
+			case strings.ToLower(v) != v:
+				return "must be lowercase (AuthProxy lowercases it)"
+			}
+			return ""
+		},
+	}
+}
+
 // matches: the whole value matches re.
 func matches(re *regexp.Regexp, what string) stringRule {
 	return stringRule{desc: what, check: func(v string) string {
@@ -219,6 +237,25 @@ func claimSegment() stringRule {
 	return stringRule{desc: "1-256 characters without control characters", check: func(v string) string {
 		if n := utf16Len(v); n < 1 || n > 256 || !noControlRE.MatchString(v) {
 			return "must be 1-256 characters without control characters"
+		}
+		return ""
+	}}
+}
+
+// ruleString: a string inside an access rule, as the access-rules validator takes it: 1-256 UTF-8 bytes (not
+// characters), no control characters, and with trimmed, no leading or trailing whitespace (groups, claim path
+// segments; claim values are compared as given).
+func ruleString(trimmed bool) stringRule {
+	return stringRule{desc: "1-256 bytes without control characters", check: func(v string) string {
+		switch {
+		case strings.TrimSpace(v) == "":
+			return "must not be empty"
+		case len(v) > 256:
+			return "is too long (256 bytes at most in UTF-8)"
+		case !noControlRE.MatchString(v):
+			return "must not contain control characters"
+		case trimmed && strings.TrimSpace(v) != v:
+			return "must not start or end with whitespace"
 		}
 		return ""
 	}}
