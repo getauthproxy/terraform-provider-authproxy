@@ -160,3 +160,56 @@ func TestEndToEndIdentityProviderTokenExchangePlanChecks(t *testing.T) {
 		t.Fatalf("no changes expected (%d):\n%s", code, out)
 	}
 }
+
+// Token exchange set outside Terraform, then a block added to the configuration: the plan says what the block would
+// replace (state had no block, so the diff alone shows only additions).
+func TestEndToEndIdentityProviderTokenExchangeTakeOverWarns(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, idpConfig("", "s3cret", 0))
+	h.mustCall("PATCH", h.path("identity-providers/okta"), map[string]any{"tokenExchange": map[string]any{"retainUserTokens": true,
+		"tokenEndpoint": "https://acme.okta.com/oauth2/v1/token", "clientId": "0oa-dashboard", "exchangeClientSecret": "xs-dashboard"}})
+	h.tf(dir, "refresh", "-input=false") // the server's settings, kept in private state
+	writeConfig(t, dir, idpConfig(teBlock("    retain_user_tokens = false"), "s3cret", 0))
+	code, out := h.tf(dir, "plan", "-input=false")
+	f := flat(out)
+	for _, want := range []string{"This block replaces token exchange set outside Terraform", "retain_user_tokens true -> false",
+		"deletes every stored user IdP token", `token_endpoint "https://acme.okta.com/oauth2/v1/token" is cleared`,
+		`separate exchange client "0oa-dashboard" and its stored secret are dropped`} {
+		if code != 0 || !strings.Contains(f, want) {
+			t.Fatalf("want %q (%d):\n%s", want, code, out)
+		}
+	}
+	// A block that copies the current values plans no warning.
+	writeConfig(t, dir, idpConfig(teBlock(`    retain_user_tokens = true
+    token_endpoint     = "https://acme.okta.com/oauth2/v1/token"
+    client_id          = "0oa-dashboard"
+    exchange_client_secret_wo = "xs-dashboard"`), "s3cret", 0))
+	if _, out := h.tf(dir, "plan", "-input=false"); strings.Contains(out, "replaces token exchange") {
+		t.Fatalf("no warning when the block keeps the values:\n%s", out)
+	}
+}
+
+// An import takes token exchange from AuthProxy: a block plans a real diff against it, no block plans its removal.
+func TestEndToEndIdentityProviderTokenExchangeImportReadsIt(t *testing.T) {
+	h := newHarness(t)
+	h.mustCall("POST", h.path("identity-providers"), map[string]any{"slug": "okta", "name": "Okta", "issuer": "https://acme.okta.com",
+		"clientId": "0oa123", "clientSecret": "s3cret", "tokenExchange": map[string]any{"retainUserTokens": true,
+			"tokenEndpoint": "https://acme.okta.com/oauth2/v1/token", "clientId": "0oa-dashboard", "exchangeClientSecret": "xs-dashboard"}})
+	dir := t.TempDir()
+	writeConfig(t, dir, idpConfig(teBlock("    retain_user_tokens = false"), "s3cret", 0))
+	if code, out := h.tf(dir, "import", "-input=false", "authproxy_identity_provider.okta", h.org+"/okta"); code != 0 {
+		t.Fatalf("import (%d):\n%s", code, out)
+	}
+	code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false")
+	f := flat(out)
+	if code != 2 || !strings.Contains(f, "retain_user_tokens = true -> false") || !strings.Contains(f, `- client_id = "0oa-dashboard"`) ||
+		!strings.Contains(f, `- token_endpoint = "https://acme.okta.com/oauth2/v1/token"`) {
+		t.Fatalf("want a diff against the imported settings (%d):\n%s", code, out)
+	}
+	// Without the block: the plan stops managing it, with the warning, and nothing is reset.
+	writeConfig(t, dir, idpConfig("", "s3cret", 0))
+	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(flat(out), "Token exchange no longer managed") {
+		t.Fatalf("want the removal warning (%d):\n%s", code, out)
+	}
+}

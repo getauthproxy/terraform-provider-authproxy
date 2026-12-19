@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -297,6 +299,14 @@ func (r *identityProviderResource) planTokenExchange(ctx context.Context, req re
 	}
 	var te tokenExchangeModel
 	resp.Diagnostics.Append(planned.As(ctx, &te, basetypes.ObjectAsOptions{})...)
+	if !req.State.Raw.IsNull() && current.IsNull() {
+		if changes := takeOverWarnings(serverTokenExchange(ctx, req.Private), &te); len(changes) > 0 {
+			resp.Diagnostics.AddAttributeWarning(path.Root("token_exchange"), "This block replaces token exchange set outside Terraform",
+				"AuthProxy already has token exchange settings for this provider, which Terraform didn't manage; the plan shows "+
+					"only additions, but applying the block replaces them:\n- "+strings.Join(changes, "\n- ")+
+					"\nCopy the current values into the block to keep them.")
+		}
+	}
 	var secret types.String
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("token_exchange").AtName("exchange_client_secret_wo"), &secret)...)
 	if resp.Diagnostics.HasError() {
@@ -385,6 +395,81 @@ func tokenExchangeFromView(v *tokenExchangeView, version types.Int64) types.Obje
 		"client_id": optString(v.ClientID), "client_auth": optString(v.ClientAuth), "exchange_client_secret_wo": types.StringNull(),
 		"exchange_client_secret_wo_version": version,
 	})
+}
+
+// Private state: the server's token exchange (always, so a plan that takes it over can say what it would change),
+// and "imported" until the first read after an import (which then fills the block from the server).
+const (
+	privServerTokenExchange = "server_token_exchange"
+	privImported            = "imported"
+)
+
+type privateSetter interface {
+	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+type privateGetter interface {
+	GetKey(ctx context.Context, key string) ([]byte, diag.Diagnostics)
+}
+
+func storeServerTokenExchange(ctx context.Context, p privateSetter, v *tokenExchangeView) diag.Diagnostics {
+	raw, _ := json.Marshal(v) // "null" when not configured
+	return p.SetKey(ctx, privServerTokenExchange, raw)
+}
+
+func serverTokenExchange(ctx context.Context, p privateGetter) *tokenExchangeView {
+	if p == nil {
+		return nil
+	}
+	raw, diags := p.GetKey(ctx, privServerTokenExchange)
+	if diags.HasError() || len(raw) == 0 {
+		return nil
+	}
+	var v *tokenExchangeView
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	return v
+}
+
+// takeOverWarnings: what applying the block would change in token exchange AuthProxy already has but Terraform didn't
+// manage (the plan shows only additions, since state has no block).
+func takeOverWarnings(server *tokenExchangeView, te *tokenExchangeModel) []string {
+	if server == nil {
+		return nil
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	var out []string
+	if server.RetainUserTokens && !te.RetainUserTokens.IsUnknown() && !te.RetainUserTokens.ValueBool() {
+		out = append(out, "retain_user_tokens true -> false: AuthProxy deletes every stored user IdP token (or refuses, while "+
+			"backends or MCP servers exchange them)")
+	}
+	if !server.RetainUserTokens && te.RetainUserTokens.ValueBool() {
+		out = append(out, "retain_user_tokens false -> true")
+	}
+	if !te.TokenEndpoint.IsUnknown() && str(server.TokenEndpoint) != te.TokenEndpoint.ValueString() {
+		if te.TokenEndpoint.IsNull() {
+			out = append(out, fmt.Sprintf("token_endpoint %q is cleared (exchanges go to the discovered endpoint)", str(server.TokenEndpoint)))
+		} else {
+			out = append(out, fmt.Sprintf("token_endpoint %q -> %q", str(server.TokenEndpoint), te.TokenEndpoint.ValueString()))
+		}
+	}
+	if !te.ClientID.IsUnknown() && str(server.ClientID) != te.ClientID.ValueString() {
+		if te.ClientID.IsNull() {
+			out = append(out, fmt.Sprintf("the separate exchange client %q and its stored secret are dropped (exchanges use the sign-in client)", str(server.ClientID)))
+		} else {
+			out = append(out, fmt.Sprintf("client_id %q -> %q", str(server.ClientID), te.ClientID.ValueString()))
+		}
+	}
+	if !te.ClientAuth.IsUnknown() && str(server.ClientAuth) != te.ClientAuth.ValueString() {
+		out = append(out, fmt.Sprintf("client_auth %q -> %q", str(server.ClientAuth), te.ClientAuth.ValueString()))
+	}
+	return out
 }
 
 // exchangeVersion: the block's secret version (null when the block is).
@@ -598,6 +683,7 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 	version := plan.ClientSecretWOVersion
 	plan.fromView(ctx, org, out.IdentityProvider)
 	plan.ClientSecretWOVersion = version
+	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
@@ -623,9 +709,18 @@ func (r *identityProviderResource) Read(ctx context.Context, req resource.ReadRe
 		addError(&resp.Diagnostics, "Could not read the identity provider", err)
 		return
 	}
+	// The first read after an import takes token exchange from AuthProxy, so a configuration with the block plans a
+	// real diff against it (and one without plans its removal), instead of a silent overwrite.
+	if imported, diags := req.Private.GetKey(ctx, privImported); !diags.HasError() && string(imported) == "true" {
+		if state.TokenExchange.IsNull() && out.IdentityProvider.TokenExchange != nil {
+			state.TokenExchange = tokenExchangeFromView(out.IdentityProvider.TokenExchange, types.Int64Null())
+		}
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privImported, nil)...)
+	}
 	version := state.ClientSecretWOVersion
 	state.fromView(ctx, org, out.IdentityProvider)
 	state.ClientSecretWOVersion = version
+	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
@@ -675,6 +770,7 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 	version := plan.ClientSecretWOVersion
 	plan.fromView(ctx, org, out.IdentityProvider)
 	plan.ClientSecretWOVersion = version
+	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
@@ -705,5 +801,7 @@ func (r *identityProviderResource) ImportState(ctx context.Context, req resource
 	resp.Diagnostics.Append(resp.State.GetAttribute(ctx, path.Root("slug"), &slug)...)
 	if builtInIdPs[slug.ValueString()] {
 		resp.Diagnostics.AddError("Built-in provider", "google, github and microsoft are built in: attach them to sites, there is nothing to import.")
+		return
 	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privImported, []byte("true"))...)
 }

@@ -212,7 +212,20 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 			} else if before != nil {
 				afterClient, _ = before["clientId"].(string)
 			}
-			if newIssuer != oidc["issuer"] && afterClient != "" && view["exchangeSecretConfigured"] == true && (!sentTE || te["exchangeClientSecret"] == nil) {
+			// assertSecretsFollowEndpoints: the exchange secret follows the issuer and the effective endpoint's origin.
+			beforeEndpoint, afterEndpoint := oidc["issuer"].(string), newIssuer
+			if ep, ok := before["tokenEndpoint"].(string); ok && ep != "" {
+				beforeEndpoint = ep
+			}
+			if sentTE {
+				if ep, ok := te["tokenEndpoint"].(string); ok && ep != "" {
+					afterEndpoint = ep
+				}
+			} else if ep, ok := before["tokenEndpoint"].(string); ok && ep != "" {
+				afterEndpoint = ep
+			}
+			exchangeMoved := !sameIssuer(newIssuer, oidc["issuer"].(string)) || originOf(beforeEndpoint) != originOf(afterEndpoint)
+			if exchangeMoved && afterClient != "" && view["exchangeSecretConfigured"] == true && (!sentTE || te["exchangeClientSecret"] == nil) {
 				reply(400, map[string]any{"message": "Re-enter the token-exchange client secret when you change the issuer or the token endpoint, so it is never sent to a server it was not entered for"})
 				return
 			}
@@ -391,10 +404,9 @@ func (f *fakeAPI) accessPolicies(w http.ResponseWriter, r *http.Request, parts [
 	}
 }
 
+// sameOriginURL compares URL origins as the server's sameOrigin does (lower-cased host, default port dropped).
 func sameOriginURL(a, b string) bool {
-	ua, errA := url.Parse(a)
-	ub, errB := url.Parse(b)
-	return errA == nil && errB == nil && ua.Scheme == ub.Scheme && strings.EqualFold(ua.Host, ub.Host)
+	return originOf(a) != "" && originOf(a) == originOf(b)
 }
 
 // applyTokenExchange mirrors buildTokenExchangeColumns: the endpoint on the issuer's origin, a separate client with a

@@ -494,8 +494,8 @@ func (h *harness) setInUse(collection, inputKey, slug string, inUse bool) {
 }
 
 // setExchangeUser makes something exchange the users' tokens of identity provider idp (so turning retainUserTokens off
-// answers 409 in_use), or stops it. In contract mode: an MCP server entity with idp_token token exchange; turn it off
-// before the test ends, or the identity provider's destroy is refused.
+// answers 409 in_use), or stops it. In contract mode: an MCP server entity with idp_token token exchange, deleted at
+// the latest before the destroys.
 func (h *harness) setExchangeUser(idp string, on bool) {
 	h.t.Helper()
 	if !h.contract {
@@ -512,6 +512,13 @@ func (h *harness) setExchangeUser(idp string, on bool) {
 	h.mustCall(http.MethodPost, h.path("mcp-servers"), map[string]any{"name": "Exchange user", "slug": slug,
 		"url": "https://mcp.example.com/mcp", "authType": "token_exchange",
 		"tokenExchange": map[string]any{"identityProvider": idp, "subject": "idp_token", "profile": "rfc8693", "audience": "api://wiki"}})
+	// Runs before the destroys (t.Cleanup is LIFO, the harness's cleanup was registered first): a test that fails while
+	// it is on must not leave a dependent that refuses the identity provider's destroy.
+	h.t.Cleanup(func() {
+		if code, out := h.call(http.MethodDelete, h.path("mcp-servers/"+slug+"?confirm="+slug), nil); code != 200 && code != 404 {
+			h.t.Logf("cleanup: delete mcp-servers/%s: %d %v", slug, code, out)
+		}
+	})
 }
 
 // ensure creates a prerequisite entity in contract mode (the fake doesn't check references), deleted at the end.

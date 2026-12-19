@@ -118,6 +118,11 @@ resource "authproxy_identity_provider" "okta" {
   `client_id` changes, and when `issuer` changes; the plan refuses a separate client without its secret then, and a
   secret without a separate client. Turning `retain_user_tokens` off deletes users' stored IdP tokens, and AuthProxy
   refuses it (`in_use`) while backends or MCP servers exchange them.
+- Taking over token exchange set in the dashboard: an import reads it into the block, so the plan shows a real diff
+  (and, without the block, its removal from management). Adding the block later to a provider that has settings
+  Terraform didn't manage plans a warning listing what the block replaces (`retain_user_tokens` true → false deletes
+  every stored user token; an endpoint override or a separate client left out is cleared). Copy the current values
+  into the block to keep them.
 - With the block absent, an issuer change that needs the exchange secret again (a separate exchange client set in the
   dashboard) is refused by AuthProxy: add the block, with the secret, in the same change.
 - After an import, state has no `client_secret_wo_version`: the first apply sets it and sends the secret once.
