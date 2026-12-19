@@ -1,0 +1,6 @@
+/terraform-provider-authproxy
+/dist/
+.terraform/
+*.tfstate
+*.tfstate.*
+.terraform.lock.hcl
