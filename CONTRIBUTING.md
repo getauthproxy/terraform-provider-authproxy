@@ -16,7 +16,8 @@ repository.
 - **No secret in state.** A secret the user supplies is a write-only argument (Terraform 1.11+); a credential
   AuthProxy generates (service-account tokens, tunnel keys) is not a resource.
 - **Every behaviour has a test that fails without it.** Resources are tested end to end with the real `terraform`
-  binary against the fake API in `internal/provider/e2e_test.go`.
+  binary, against the fake API in `internal/provider/fake_api_test.go` by default, and against the real AuthProxy
+  dashboard in contract mode (below). A test that needs a state the API can't produce calls `skipInContract`.
 - **The API is AuthProxy's route registry.** Resources follow the `x-resources` section of
   `https://authproxy.app/openapi.json` (operation ids, keys, immutable fields).
 
@@ -35,6 +36,21 @@ provider_installation {
   direct {}
 }
 ```
+
+## Contract mode
+
+The fake API is quick but can drift from the server. The same end-to-end tests run against a real AuthProxy
+dashboard when `AUTHPROXY_CONTRACT_URL` is set:
+
+```sh
+AUTHPROXY_CONTRACT_URL=http://localhost:8788 AUTHPROXY_CONTRACT_ORG=e2e go test -count=1 -run EndToEnd ./internal/provider/
+```
+
+The URL must be a local dashboard that acts as its dev user (`LOCAL_DEV=true`): the harness signs in with a fake
+CLI and passes the signed-in scope as `X-Auth-Scope`, as AuthProxy's edge does. Every test destroys what it made,
+then deletes its prerequisites. In the AuthProxy monorepo, `make test-terraform-provider` builds the dashboard,
+starts it on a fresh local D1, and runs this mode against the provider ref pinned in
+`packages/dashboard/tests/terraform-provider.ref` (or `TERRAFORM_PROVIDER_DIR`, a local checkout).
 
 ## Releases
 
