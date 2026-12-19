@@ -24,6 +24,7 @@ type fakeAPI struct {
 	clients  map[string]map[string]any // registered clients: slug → view
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
+	seq   int // a counter for the ids the fake mints
 	// exchangeUsers: identity providers whose users' tokens something exchanges (retainUserTokens can't go off).
 	exchangeUsers map[string]bool
 }

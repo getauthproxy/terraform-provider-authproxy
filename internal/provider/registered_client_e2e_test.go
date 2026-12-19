@@ -98,7 +98,7 @@ func TestEndToEndRegisteredClientConfidentialSecretNotStored(t *testing.T) {
 		t.Fatalf("want the warning (%d):\n%s", code, out)
 	}
 	raw, _ := os.ReadFile(filepath.Join(dir, "terraform.tfstate"))
-	if strings.Contains(string(raw), "ap_pcs_") || strings.Contains(string(raw), "clientSecret") {
+	if strings.Contains(string(raw), "ap_pcs_") || strings.Contains(string(raw), "revealedCredential") {
 		t.Fatalf("no secret in state:\n%s", raw)
 	}
 	rcNoChanges(t, h, dir, "after create")
@@ -137,6 +137,19 @@ func TestEndToEndRegisteredClientPlanChecks(t *testing.T) {
 		{"\n  client_type = \"public\"\n  grant_types = [\"implicit\"]", "must be one of"},
 		{"\n  client_type = \"public\"\n  grant_types = []", "needs at least 1 element"},
 		{"\n  client_type = \"service\"", "must be one of"},
+		// What AuthProxy refuses as non-canonical or never-matching (checkRegisteredRedirectUri), refused in the plan.
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"HTTPS://app.example.com/cb\"]", "scheme in lower case"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"com.Acme.app:/cb\"]", "scheme in lower case"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://App.example.com/cb\"]", "host in lower case"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com/a b\"]", "no spaces or control characters"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com/a\\tb\"]", "no spaces or control characters"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com:443/cb\"]", "default port"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"http://localhost:80/cb\"]", "default port"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com:/cb\"]", "empty or default port"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com\\\\cb\"]", "no backslash"},
+		// A null element: AuthProxy would drop it and the result would differ from the plan.
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://a.example.com/cb\", null]", "has a null element"},
+		{"\n  client_type = \"public\"\n  grant_types = [\"urn:ietf:params:oauth:grant-type:device_code\", null]", "has a null element"},
 	} {
 		dir := t.TempDir()
 		writeConfig(t, dir, rcConfig(c.body))
@@ -160,4 +173,95 @@ func TestEndToEndRegisteredClientInAHiddenOrganizationIsAnError(t *testing.T) {
 		t.Fatalf("want an error, not a re-create (%d):\n%s", code, out)
 	}
 	h.hideOrg(false)
+}
+
+// A null element only known at apply (`[terraform_data.x.output]` with a null input): refused before anything is sent.
+func TestEndToEndRegisteredClientNullElementAtApplyIsRefusedBeforeSending(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	writeConfig(t, dir, `
+resource "terraform_data" "cb" {
+  input = null
+}
+
+resource "authproxy_registered_client" "cli" {
+  slug          = "cli"
+  name          = "Acme CLI"
+  client_type   = "public"
+  grant_types   = ["urn:ietf:params:oauth:grant-type:device_code"]
+  redirect_uris = [terraform_data.cb.output]
+}
+`)
+	code, out := h.tf(dir, "apply", "-auto-approve", "-input=false")
+	if code == 0 || !strings.Contains(flat(out), "has a null element") {
+		t.Fatalf("want the null element refused (%d):\n%s", code, out)
+	}
+	if h.count("POST") != 0 {
+		t.Fatal("nothing must be sent")
+	}
+}
+
+// A type change applied: a new client (a new client_id), the old one deleted.
+func TestEndToEndRegisteredClientTypeChangeReplacesIt(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, rcConfig("\n  client_type = \"public\"\n  grant_types = [\"urn:ietf:params:oauth:grant-type:device_code\"]"))
+	before := h.mustCall("GET", h.path("registered-clients/cli"), nil)["registeredClient"].(map[string]any)["clientId"]
+	h.apply(dir, rcConfig("\n  client_type = \"confidential\"\n  grant_types = [\"urn:ietf:params:oauth:grant-type:device_code\"]"))
+	after := h.mustCall("GET", h.path("registered-clients/cli"), nil)["registeredClient"].(map[string]any)
+	if after["clientType"] != "confidential" || after["clientId"] == before {
+		t.Fatalf("want a new confidential client: before %v, after %v", before, after)
+	}
+	if del, _ := h.lastRequest("DELETE"); !strings.HasPrefix(del, "DELETE "+h.path("registered-clients/cli?confirm=cli")) {
+		t.Fatalf("the old client is deleted first: %s", del)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "terraform.tfstate"))
+	if !strings.Contains(string(raw), `"client_id": "`+after["clientId"].(string)+`"`) {
+		t.Fatalf("state has the new client_id:\n%s", raw)
+	}
+	rcNoChanges(t, h, dir, "after the replacement")
+}
+
+// No slug: AuthProxy derives it from the name and keeps it; a rename is an update, not a replacement.
+func TestEndToEndRegisteredClientDerivedSlugSurvivesARename(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	cfg := func(name string) string {
+		return `
+resource "authproxy_registered_client" "agent" {
+  name        = "` + name + `"
+  client_type = "public"
+  grant_types = ["urn:ietf:params:oauth:grant-type:device_code"]
+}
+`
+	}
+	h.apply(dir, cfg("Acme Agent"))
+	if _, b := h.lastRequest("POST"); b["slug"] != nil {
+		t.Fatalf("no slug is sent when unset: %v", b)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "terraform.tfstate"))
+	if !strings.Contains(string(raw), `"slug": "acme-agent"`) {
+		t.Fatalf("state: the derived slug:\n%s", raw)
+	}
+	rcNoChanges(t, h, dir, "after create")
+	out := h.apply(dir, cfg("Acme Agent v2"))
+	if !strings.Contains(out, "updated in-place") || strings.Contains(out, "must be replaced") {
+		t.Fatalf("a rename updates in place:\n%s", out)
+	}
+	if _, b := h.lastRequest("PATCH"); b["name"] != "Acme Agent v2" {
+		t.Fatalf("update: %v", b)
+	}
+	rcNoChanges(t, h, dir, "after the rename")
+}
+
+// A confidential client with the jwt-bearer grant (ID-JAG).
+func TestEndToEndRegisteredClientConfidentialWithJWTBearer(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, rcConfig("\n  client_type = \"confidential\"\n  grant_types = [\"urn:ietf:params:oauth:grant-type:jwt-bearer\"]"))
+	got := h.mustCall("GET", h.path("registered-clients/cli"), nil)["registeredClient"].(map[string]any)
+	if g, _ := got["grantTypes"].([]any); len(g) != 1 || g[0] != grantJWTBearer {
+		t.Fatalf("grants: %v", got)
+	}
+	rcNoChanges(t, h, dir, "after create")
 }

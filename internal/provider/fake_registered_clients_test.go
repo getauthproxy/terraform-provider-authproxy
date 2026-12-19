@@ -5,6 +5,7 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -74,7 +75,9 @@ func (f *fakeAPI) registeredClients(w http.ResponseWriter, r *http.Request, part
 		if d, _ := body["description"].(string); d != "" {
 			desc = d
 		}
-		view := map[string]any{"clientId": "ap_pc_" + slug, "slug": slug, "name": body["name"], "description": desc,
+		f.seq++
+		// A new client_id per create, as the server mints one (a replaced client has another).
+		view := map[string]any{"clientId": fmt.Sprintf("ap_pc_%s%d", slug, f.seq), "slug": slug, "name": body["name"], "description": desc,
 			"clientType": body["clientType"], "redirectUris": []any{}, "grantTypes": []any{grantAuthorizationCode, grantRefreshToken},
 			"hasSecret": body["clientType"] == "confidential", "attachedSites": []any{}}
 		if msg := fakeCleanClient(view, body); msg != "" {
@@ -84,7 +87,7 @@ func (f *fakeAPI) registeredClients(w http.ResponseWriter, r *http.Request, part
 		f.clients[slug] = view
 		out := map[string]any{"success": true, "registeredClient": view}
 		if view["hasSecret"] == true {
-			out["clientSecret"] = "ap_pcs_secret"
+			out["revealedCredential"] = "ap_pcs_secret"
 		}
 		reply(200, out)
 	case len(parts) == 4:

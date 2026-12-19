@@ -5,8 +5,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -69,7 +71,8 @@ type registeredClientView struct {
 
 type registeredClientEnvelope struct {
 	RegisteredClient registeredClientView `json:"registeredClient"`
-	// clientSecret (a confidential client's, shown once) is deliberately not decoded: it never reaches state or logs.
+	// revealedCredential (a confidential client's secret, shown once) is deliberately not decoded: it never reaches state
+	// or logs.
 }
 
 func (r *registeredClientResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -99,6 +102,10 @@ func redirectURIShape() stringRule {
 		switch {
 		case strings.TrimSpace(v) != v || v == "":
 			return "must not be empty or start or end with whitespace (AuthProxy trims it)"
+		case strings.IndexFunc(v, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0:
+			return "has no spaces or control characters"
+		case strings.Contains(v, `\`):
+			return "has no backslash"
 		case len(v) > 2048:
 			return "is too long (2048 characters at most)"
 		case strings.Contains(v, "#"):
@@ -107,6 +114,13 @@ func redirectURIShape() stringRule {
 			return "has no wildcard: register each exact URI"
 		case err != nil || u.Scheme == "":
 			return "is not a valid absolute URI"
+		case !strings.HasPrefix(v, u.Scheme+":"):
+			return "must spell its scheme in lower case (AuthProxy compares redirect URIs byte for byte)"
+		case u.Host != strings.ToLower(u.Host):
+			return "must spell its host in lower case (its canonical form)"
+		case strings.HasSuffix(u.Host, ":"),
+			u.Scheme == "https" && u.Port() == "443", u.Scheme == "http" && u.Port() == "80":
+			return "must leave out an empty or default port (its canonical form)"
 		case u.User != nil:
 			return "has no user name or password"
 		case u.Scheme == "http" && u.Hostname() != "127.0.0.1" && u.Hostname() != "::1" && u.Hostname() != "localhost":
@@ -239,15 +253,16 @@ func (r *registeredClientResource) ModifyPlan(ctx context.Context, req resource.
 	}
 	if clientType.ValueString() == "confidential" && (req.State.Raw.IsNull() || current.ValueString() != "confidential") {
 		resp.Diagnostics.AddAttributeWarning(path.Root("client_type"), "The client secret isn't stored by Terraform",
-			"AuthProxy generates a confidential client's secret and shows it once; Terraform doesn't keep it. Rotate the secret "+
-				"in the dashboard or with the CLI to read one, and give it to the app.")
+			"AuthProxy generates a confidential client's secret and shows it once; Terraform doesn't keep it. To read one, "+
+				"rotate it in the dashboard or with `authproxy registered-clients rotate-secret` (see its --help) and give it to "+
+				"the app. Use overlap 0: the secret made at create was never shown to anyone but stays valid 24 h by default.")
 	}
 }
 
-func (m *registeredClientModel) body(ctx context.Context, creating bool) map[string]any {
+func (m *registeredClientModel) body(ctx context.Context, creating bool, diags *diag.Diagnostics) map[string]any {
 	uris, grants := []string{}, []string{} // both default to a known list: never null in a plan
-	m.RedirectURIs.ElementsAs(ctx, &uris, false)
-	m.GrantTypes.ElementsAs(ctx, &grants, false)
+	diags.Append(m.RedirectURIs.ElementsAs(ctx, &uris, false)...)
+	diags.Append(m.GrantTypes.ElementsAs(ctx, &grants, false)...)
 	b := map[string]any{"name": m.Name.ValueString(), "description": m.Description.ValueString(), "redirectUris": uris, "grantTypes": grants}
 	if creating {
 		b["clientType"] = m.ClientType.ValueString()
@@ -290,8 +305,12 @@ func (r *registeredClientResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 	org := plan.Organization.ValueString()
+	body := plan.body(ctx, true, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	var out registeredClientEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPost, r.path(org), nil, plan.body(ctx, true), &out); err != nil {
+	if err := r.data.client.Do(ctx, http.MethodPost, r.path(org), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not create the registered client", err)
 		return
 	}
@@ -334,8 +353,12 @@ func (r *registeredClientResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
+	body := plan.body(ctx, false, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	var out registeredClientEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.body(ctx, false), &out); err != nil {
+	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the registered client", err)
 		return
 	}

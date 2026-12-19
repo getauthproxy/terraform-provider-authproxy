@@ -37,7 +37,12 @@ func (e eachString) check(values []types.String, addError func(string)) {
 	}
 	seen := map[string]bool{}
 	for _, v := range values {
-		if v.IsUnknown() || v.IsNull() {
+		if v.IsNull() {
+			// A null element (`[var.x]` with x null): AuthProxy would drop it, an inconsistent result after apply.
+			addError("has a null element")
+			continue
+		}
+		if v.IsUnknown() {
 			continue
 		}
 		if msg := e.rule.check(v.ValueString()); msg != "" {

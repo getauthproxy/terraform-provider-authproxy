@@ -38,3 +38,11 @@ func TestEachStringCountsUnknownElements(t *testing.T) {
 		t.Fatalf("a known element is still checked: %v", p)
 	}
 }
+
+func TestEachStringRefusesANullElement(t *testing.T) {
+	var msgs []string
+	eachString{rule: oneOf("a")}.check([]types.String{types.StringValue("a"), types.StringNull()}, func(m string) { msgs = append(msgs, m) })
+	if len(msgs) != 1 || msgs[0] != "has a null element" {
+		t.Fatalf("got %v", msgs)
+	}
+}
