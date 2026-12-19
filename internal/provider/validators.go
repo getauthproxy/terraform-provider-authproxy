@@ -202,6 +202,24 @@ func notBuiltInIdP() stringRule {
 	}
 }
 
+// lowerTrimmed: lowercase, no surrounding whitespace, 1..max characters (AuthProxy lowercases and trims these).
+func lowerTrimmed(max int) stringRule {
+	return stringRule{
+		desc: "lowercase text",
+		check: func(v string) string {
+			switch {
+			case v == "" || len(v) > max:
+				return fmt.Sprintf("must be 1-%d characters", max)
+			case strings.TrimSpace(v) != v:
+				return "must not start or end with whitespace (AuthProxy trims it)"
+			case strings.ToLower(v) != v:
+				return "must be lowercase (AuthProxy lowercases it)"
+			}
+			return ""
+		},
+	}
+}
+
 // matches: the whole value matches re.
 func matches(re *regexp.Regexp, what string) stringRule {
 	return stringRule{desc: what, check: func(v string) string {

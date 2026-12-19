@@ -18,12 +18,13 @@ type fakeAPI struct {
 	org      string
 	accounts map[string]map[string]any // slug → view
 	idps     map[string]map[string]any // slug → view
+	policies map[string]map[string]any // slug → view
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
 }
 
 func newFakeAPI(org string) *fakeAPI {
-	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, inUse: map[string]bool{}}
+	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, inUse: map[string]bool{}}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -33,6 +34,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "access-policies" {
+		f.accessPolicies(w, r, parts, body)
+		return
+	}
 	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "identity-providers" {
 		f.identityProviders(w, r, parts, body)
 		return
@@ -221,6 +226,126 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 				return
 			}
 			delete(f.idps, parts[3])
+			reply(200, map[string]any{"success": true})
+		}
+	}
+}
+
+// policyRulesView turns request rules into the API's view shapes (objects for providers and service accounts).
+func policyRulesView(in map[string]any, current map[string]any) map[string]any {
+	out := map[string]any{"emails": []any{}, "domains": []any{}, "requireIdentityProviders": []any{}, "serviceAccounts": []any{},
+		"ipRanges": nil, "countries": nil, "groups": nil, "claim": nil, "github": nil}
+	for k, v := range current {
+		out[k] = v
+	}
+	for k, v := range in {
+		switch k {
+		case "requireIdentityProviders":
+			list := []any{}
+			for _, x := range v.([]any) {
+				m := x.(map[string]any)
+				item := map[string]any{"identityProvider": m["identityProvider"], "name": m["identityProvider"], "kind": "oidc"}
+				if t, ok := m["tenants"]; ok {
+					item["tenants"] = t
+				}
+				list = append(list, item)
+			}
+			out[k] = list
+		case "serviceAccounts":
+			list := []any{}
+			for _, x := range v.([]any) {
+				list = append(list, map[string]any{"serviceAccount": x, "name": x})
+			}
+			out[k] = list
+		case "groups", "claim":
+			if v == nil {
+				out[k] = nil
+				continue
+			}
+			m := v.(map[string]any)
+			m["name"] = m["identityProvider"]
+			out[k] = m
+		case "github":
+			if v == nil {
+				out[k] = nil
+				continue
+			}
+			m := v.(map[string]any)
+			for _, f := range []string{"orgs", "teams"} {
+				if m[f] == nil {
+					m[f] = []any{}
+				}
+			}
+			out[k] = m
+		default:
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// accessPolicies behaves like access_policies_*: an update replaces each rules field given, keeps the omitted ones,
+// and null removes a condition.
+func (f *fakeAPI) accessPolicies(w http.ResponseWriter, r *http.Request, parts []string, body map[string]any) {
+	reply := func(status int, v any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	switch {
+	case len(parts) == 3 && r.Method == http.MethodGet:
+		reply(200, map[string]any{"accessPolicies": []any{}})
+	case len(parts) == 3 && r.Method == http.MethodPost:
+		slug, _ := body["slug"].(string)
+		if slug == "" {
+			slug = strings.ToLower(strings.ReplaceAll(body["name"].(string), " ", "-"))
+		}
+		effect, _ := body["effect"].(string)
+		if effect == "" {
+			effect = "allow"
+		}
+		var desc any
+		if d, _ := body["description"].(string); d != "" {
+			desc = d
+		}
+		view := map[string]any{"id": "ap_" + slug, "slug": slug, "name": body["name"], "description": desc, "effect": effect,
+			"rules": policyRulesView(body["rules"].(map[string]any), nil), "rulesVersion": 2, "rulesEditable": true,
+			"allowsEveryone": false, "warnings": []any{}, "attachedSites": []any{}}
+		f.policies[slug] = view
+		reply(200, map[string]any{"success": true, "accessPolicy": view})
+	case len(parts) == 4:
+		view, ok := f.policies[parts[3]]
+		if !ok {
+			reply(404, map[string]any{"message": "Access policy not found", "code": "not_found"})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			reply(200, map[string]any{"accessPolicy": view})
+		case http.MethodPatch:
+			for k, v := range body {
+				switch k {
+				case "rules":
+					view["rules"] = policyRulesView(v.(map[string]any), view["rules"].(map[string]any))
+				case "description":
+					if v == "" {
+						v = nil
+					}
+					view[k] = v
+				default:
+					view[k] = v
+				}
+			}
+			reply(200, map[string]any{"success": true, "accessPolicy": view, "affectedSites": []any{}})
+		case http.MethodDelete:
+			if r.URL.Query().Get("confirm") != parts[3] {
+				reply(400, map[string]any{"message": "confirm doesn't name the target", "code": "confirmation_mismatch"})
+				return
+			}
+			if f.inUse[parts[3]] {
+				reply(409, map[string]any{"message": "Attached to 1 site (blog): detach it first", "code": "in_use"})
+				return
+			}
+			delete(f.policies, parts[3])
 			reply(200, map[string]any{"success": true})
 		}
 	}
