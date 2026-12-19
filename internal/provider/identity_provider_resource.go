@@ -2,6 +2,8 @@ package provider
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
 
 	"github.com/getauthproxy/terraform-provider-authproxy/internal/client"
 )
@@ -25,7 +28,9 @@ import (
 // authproxy_identity_provider: an organization's generic OIDC identity provider, the registry's identity_providers_create
 // / _get / _update / _delete (x-resources `identity_provider`, key `idp`). The client secret is a write-only argument
 // (ADR-067 §7): sent on create and when `client_secret_wo_version` changes, never stored in state, never read back.
-// Outbound token exchange (ADR-033) isn't managed here yet: it is left as it is.
+// Outbound token exchange (ADR-033) is the optional `token_exchange` block. Without it in the configuration the resource
+// never sends `tokenExchange` (the API keeps an omitted block) and ignores the server's: it never resets token exchange
+// it doesn't manage. With it, the whole block is sent on every create and update (a sent block replaces the stored one).
 
 const defaultOIDCScopes = "openid email profile"
 
@@ -68,6 +73,29 @@ type identityProviderModel struct {
 	RedirectURI              types.String `tfsdk:"redirect_uri"`
 	BackchannelLogoutURI     types.String `tfsdk:"backchannel_logout_uri"`
 	PostLogoutRedirectURI    types.String `tfsdk:"post_logout_redirect_uri"`
+	TokenExchange            types.Object `tfsdk:"token_exchange"`
+}
+
+// tokenExchangeModel is the `token_exchange` block (ADR-033 §3: keep users' IdP tokens, endpoint and client overrides).
+type tokenExchangeModel struct {
+	RetainUserTokens              types.Bool   `tfsdk:"retain_user_tokens"`
+	TokenEndpoint                 types.String `tfsdk:"token_endpoint"`
+	ClientID                      types.String `tfsdk:"client_id"`
+	ClientAuth                    types.String `tfsdk:"client_auth"`
+	ExchangeClientSecretWO        types.String `tfsdk:"exchange_client_secret_wo"`
+	ExchangeClientSecretWOVersion types.Int64  `tfsdk:"exchange_client_secret_wo_version"`
+}
+
+var tokenExchangeAttrTypes = map[string]attr.Type{
+	"retain_user_tokens": types.BoolType, "token_endpoint": types.StringType, "client_id": types.StringType,
+	"client_auth": types.StringType, "exchange_client_secret_wo": types.StringType, "exchange_client_secret_wo_version": types.Int64Type,
+}
+
+type tokenExchangeView struct {
+	RetainUserTokens bool    `json:"retainUserTokens"`
+	TokenEndpoint    *string `json:"tokenEndpoint"`
+	ClientID         *string `json:"clientId"`
+	ClientAuth       *string `json:"clientAuth"`
 }
 
 type identityProviderView struct {
@@ -93,9 +121,10 @@ type identityProviderView struct {
 		IDJagIssuer              *string  `json:"idJagIssuer"`
 		IDJagAssumeEmailVerified bool     `json:"idJagAssumeEmailVerified"`
 	} `json:"oidc"`
-	RedirectURI           *string `json:"redirectUri"`
-	BackchannelLogoutURI  *string `json:"backchannelLogoutUri"`
-	PostLogoutRedirectURI *string `json:"postLogoutRedirectUri"`
+	RedirectURI           *string            `json:"redirectUri"`
+	BackchannelLogoutURI  *string            `json:"backchannelLogoutUri"`
+	PostLogoutRedirectURI *string            `json:"postLogoutRedirectUri"`
+	TokenExchange         *tokenExchangeView `json:"tokenExchange"`
 }
 
 type identityProviderEnvelope struct {
@@ -178,6 +207,27 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				MarkdownDescription: "The back-channel logout URI to register at the IdP."},
 			"post_logout_redirect_uri": schema.StringAttribute{Computed: true, PlanModifiers: keep,
 				MarkdownDescription: "The post-logout redirect URI to register at the IdP."},
+			"token_exchange": schema.SingleNestedAttribute{Optional: true,
+				MarkdownDescription: "Outbound token exchange with this IdP (on-behalf-of tokens for backends and MCP servers). " +
+					"**Absent: not managed** — whatever AuthProxy has stays as it is, and removing the block later stops managing it " +
+					"without resetting anything. Present: the whole block is applied on every change (an attribute left out goes back to its default).",
+				Attributes: map[string]schema.Attribute{
+					"retain_user_tokens": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
+						MarkdownDescription: "Keep users' IdP tokens so backends and MCP servers can exchange them (`idp_token` subjects). " +
+							"Turning it off deletes the stored tokens, and is refused while something exchanges them."},
+					"token_endpoint": schema.StringAttribute{Optional: true, Validators: []validator.String{httpsURL()},
+						MarkdownDescription: "The token endpoint for exchanges, when it isn't the discovered one. On the issuer's origin."},
+					"client_id": schema.StringAttribute{Optional: true, Validators: []validator.String{trimmedText(1, 512)},
+						MarkdownDescription: "A separate OAuth client for exchanges (the sign-in client when not set). Needs `exchange_client_secret_wo`."},
+					"client_auth": schema.StringAttribute{Optional: true, Validators: []validator.String{oneOf("client_secret_basic", "client_secret_post")},
+						MarkdownDescription: "How the client authenticates at the token endpoint: `client_secret_basic` or `client_secret_post`."},
+					"exchange_client_secret_wo": schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true,
+						Validators: []validator.String{secretText(2048)},
+						MarkdownDescription: "The separate client's secret. **Write-only**: never stored in state. Sent when the block is first " +
+							"applied, when `exchange_client_secret_wo_version` or `client_id` changes, and when `issuer` changes."},
+					"exchange_client_secret_wo_version": schema.Int64Attribute{Optional: true,
+						MarkdownDescription: "Change it to send `exchange_client_secret_wo` again (a rotation)."},
+				}},
 		},
 	}
 }
@@ -194,7 +244,11 @@ func (r *identityProviderResource) Configure(_ context.Context, req resource.Con
 
 func (r *identityProviderResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	planOrganization(ctx, r.data, req, resp, "identity_provider_id", "redirect_uri", "backchannel_logout_uri", "post_logout_redirect_uri")
-	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	r.planTokenExchange(ctx, req, resp)
+	if req.State.Raw.IsNull() {
 		return
 	}
 	// AuthProxy derives redirect_uri from redirect: a switch changes it.
@@ -217,6 +271,215 @@ func (r *identityProviderResource) ModifyPlan(ctx context.Context, req resource.
 			"AuthProxy needs the client secret again with a new issuer, so this apply sends the configured client_secret_wo to "+
 				plannedIssuer.ValueString()+". Make sure it is the secret registered there; bump client_secret_wo_version too to make the rotation explicit.")
 	}
+}
+
+// planTokenExchange checks the token_exchange block at plan time: the endpoint on the issuer's origin, a separate client
+// with its secret when the secret must be sent, no secret without a separate client; and warns when the block is removed.
+func (r *identityProviderResource) planTokenExchange(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	var planned, current types.Object
+	var issuer types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("token_exchange"), &planned)...)
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("issuer"), &issuer)...)
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("token_exchange"), &current)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if planned.IsNull() {
+		if !current.IsNull() && !current.IsUnknown() {
+			resp.Diagnostics.AddAttributeWarning(path.Root("token_exchange"), "Token exchange no longer managed",
+				"Without the token_exchange block, Terraform stops managing token exchange: AuthProxy keeps the current settings "+
+					"(and any stored user tokens). Change them in the dashboard, or add the block back.")
+		}
+		return
+	}
+	if planned.IsUnknown() {
+		return
+	}
+	var te tokenExchangeModel
+	resp.Diagnostics.Append(planned.As(ctx, &te, basetypes.ObjectAsOptions{})...)
+	if !req.State.Raw.IsNull() && current.IsNull() {
+		if changes := takeOverWarnings(serverTokenExchange(ctx, req.Private), &te); len(changes) > 0 {
+			resp.Diagnostics.AddAttributeWarning(path.Root("token_exchange"), "This block replaces token exchange set outside Terraform",
+				"AuthProxy already has token exchange settings for this provider, which Terraform didn't manage; the plan shows "+
+					"only additions, but applying the block replaces them:\n- "+strings.Join(changes, "\n- ")+
+					"\nCopy the current values into the block to keep them.")
+		}
+	}
+	var secret types.String
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("token_exchange").AtName("exchange_client_secret_wo"), &secret)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	at := path.Root("token_exchange")
+	if !te.TokenEndpoint.IsNull() && !te.TokenEndpoint.IsUnknown() && !issuer.IsUnknown() && originOf(te.TokenEndpoint.ValueString()) != originOf(issuer.ValueString()) {
+		resp.Diagnostics.AddAttributeError(at.AtName("token_endpoint"), "Invalid value",
+			"must be on the issuer's origin ("+originOf(issuer.ValueString())+"): AuthProxy sends the exchange client's credentials there")
+	}
+	clientSet := !te.ClientID.IsNull()
+	if !clientSet && !secret.IsNull() {
+		resp.Diagnostics.AddAttributeError(at.AtName("exchange_client_secret_wo"), "Invalid value",
+			"is the secret of a separate exchange client: set client_id, or remove it (the sign-in client's secret is client_secret_wo)")
+	}
+	if clientSet && secret.IsNull() && exchangeSecretDue(ctx, &te, current, issuer, req.State) {
+		resp.Diagnostics.AddAttributeError(at.AtName("exchange_client_secret_wo"), "Missing value",
+			"a separate exchange client needs its secret when the block is first applied, and when client_id or issuer changes")
+	}
+}
+
+// exchangeSecretDue: whether exchange_client_secret_wo goes out with this change: the block is new (created, imported or
+// newly managed), its version or client changed, or the issuer moved (AuthProxy refuses a moved issuer without it).
+// Only with a separate client: without one, exchanges use the sign-in client and its secret.
+func exchangeSecretDue(ctx context.Context, te *tokenExchangeModel, current types.Object, issuer types.String, state tfsdkGetter) bool {
+	if te.ClientID.IsNull() {
+		return false
+	}
+	if current.IsNull() || current.IsUnknown() {
+		return true
+	}
+	var before tokenExchangeModel
+	if diags := current.As(ctx, &before, basetypes.ObjectAsOptions{}); diags.HasError() {
+		return true
+	}
+	if !te.ExchangeClientSecretWOVersion.Equal(before.ExchangeClientSecretWOVersion) || !te.ClientID.Equal(before.ClientID) {
+		return true
+	}
+	var stateIssuer types.String
+	if state != nil {
+		state.GetAttribute(ctx, path.Root("issuer"), &stateIssuer)
+	}
+	return !issuer.IsUnknown() && !sameIssuer(issuer.ValueString(), stateIssuer.ValueString())
+}
+
+// originOf: scheme://host[:port] of an absolute URL, lower-cased with the default port dropped, as a URL origin; "" when
+// it isn't one.
+func originOf(raw string) string {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return ""
+	}
+	host := strings.ToLower(u.Host)
+	if u.Scheme == "https" {
+		host = strings.TrimSuffix(host, ":443")
+	}
+	return strings.ToLower(u.Scheme) + "://" + host
+}
+
+// tokenExchangeBody: the `tokenExchange` input from the planned block, the whole block (a sent block replaces the
+// stored one: `”` clears an override, an omitted clientAuth is dropped). The secret only when given.
+func tokenExchangeBody(ctx context.Context, block types.Object, secret string) (map[string]any, diag.Diagnostics) {
+	var te tokenExchangeModel
+	diags := block.As(ctx, &te, basetypes.ObjectAsOptions{})
+	b := map[string]any{
+		"retainUserTokens": te.RetainUserTokens.ValueBool(),
+		"tokenEndpoint":    te.TokenEndpoint.ValueString(),
+		"clientId":         te.ClientID.ValueString(),
+	}
+	if !te.ClientAuth.IsNull() {
+		b["clientAuth"] = te.ClientAuth.ValueString()
+	}
+	if secret != "" {
+		b["exchangeClientSecret"] = secret
+	}
+	return b, diags
+}
+
+// tokenExchangeFromView: the block as AuthProxy has it, with the version kept from before and the secret null.
+func tokenExchangeFromView(v *tokenExchangeView, version types.Int64) types.Object {
+	if v == nil {
+		v = &tokenExchangeView{}
+	}
+	return types.ObjectValueMust(tokenExchangeAttrTypes, map[string]attr.Value{
+		"retain_user_tokens": types.BoolValue(v.RetainUserTokens), "token_endpoint": optString(v.TokenEndpoint),
+		"client_id": optString(v.ClientID), "client_auth": optString(v.ClientAuth), "exchange_client_secret_wo": types.StringNull(),
+		"exchange_client_secret_wo_version": version,
+	})
+}
+
+// Private state: the server's token exchange (always, so a plan that takes it over can say what it would change),
+// and "imported" until the first read after an import (which then fills the block from the server).
+const (
+	privServerTokenExchange = "server_token_exchange"
+	privImported            = "imported"
+)
+
+type privateSetter interface {
+	SetKey(ctx context.Context, key string, value []byte) diag.Diagnostics
+}
+
+type privateGetter interface {
+	GetKey(ctx context.Context, key string) ([]byte, diag.Diagnostics)
+}
+
+func storeServerTokenExchange(ctx context.Context, p privateSetter, v *tokenExchangeView) diag.Diagnostics {
+	raw, _ := json.Marshal(v) // "null" when not configured
+	return p.SetKey(ctx, privServerTokenExchange, raw)
+}
+
+func serverTokenExchange(ctx context.Context, p privateGetter) *tokenExchangeView {
+	if p == nil {
+		return nil
+	}
+	raw, diags := p.GetKey(ctx, privServerTokenExchange)
+	if diags.HasError() || len(raw) == 0 {
+		return nil
+	}
+	var v *tokenExchangeView
+	if json.Unmarshal(raw, &v) != nil {
+		return nil
+	}
+	return v
+}
+
+// takeOverWarnings: what applying the block would change in token exchange AuthProxy already has but Terraform didn't
+// manage (the plan shows only additions, since state has no block).
+func takeOverWarnings(server *tokenExchangeView, te *tokenExchangeModel) []string {
+	if server == nil {
+		return nil
+	}
+	str := func(p *string) string {
+		if p == nil {
+			return ""
+		}
+		return *p
+	}
+	var out []string
+	if server.RetainUserTokens && !te.RetainUserTokens.IsUnknown() && !te.RetainUserTokens.ValueBool() {
+		out = append(out, "retain_user_tokens true -> false: AuthProxy deletes every stored user IdP token (or refuses, while "+
+			"backends or MCP servers exchange them)")
+	}
+	if !server.RetainUserTokens && te.RetainUserTokens.ValueBool() {
+		out = append(out, "retain_user_tokens false -> true")
+	}
+	if !te.TokenEndpoint.IsUnknown() && str(server.TokenEndpoint) != te.TokenEndpoint.ValueString() {
+		if te.TokenEndpoint.IsNull() {
+			out = append(out, fmt.Sprintf("token_endpoint %q is cleared (exchanges go to the discovered endpoint)", str(server.TokenEndpoint)))
+		} else {
+			out = append(out, fmt.Sprintf("token_endpoint %q -> %q", str(server.TokenEndpoint), te.TokenEndpoint.ValueString()))
+		}
+	}
+	if !te.ClientID.IsUnknown() && str(server.ClientID) != te.ClientID.ValueString() {
+		if te.ClientID.IsNull() {
+			out = append(out, fmt.Sprintf("the separate exchange client %q and its stored secret are dropped (exchanges use the sign-in client)", str(server.ClientID)))
+		} else {
+			out = append(out, fmt.Sprintf("client_id %q -> %q", str(server.ClientID), te.ClientID.ValueString()))
+		}
+	}
+	if !te.ClientAuth.IsUnknown() && str(server.ClientAuth) != te.ClientAuth.ValueString() {
+		out = append(out, fmt.Sprintf("client_auth %q -> %q", str(server.ClientAuth), te.ClientAuth.ValueString()))
+	}
+	return out
+}
+
+// exchangeVersion: the block's secret version (null when the block is).
+func exchangeVersion(ctx context.Context, block types.Object) types.Int64 {
+	if block.IsNull() || block.IsUnknown() {
+		return types.Int64Null()
+	}
+	var te tokenExchangeModel
+	block.As(ctx, &te, basetypes.ObjectAsOptions{})
+	return te.ExchangeClientSecretWOVersion
 }
 
 // sameIssuer compares issuers as AuthProxy does (trailing slashes ignored).
@@ -315,8 +578,12 @@ func optString(p *string) types.String {
 	return types.StringValue(*p)
 }
 
-// fromView copies the API's view into the model. The write-only secret and its version are left as they are.
-func (m *identityProviderModel) fromView(org string, v identityProviderView) {
+// fromView copies the API's view into the model. The write-only secret and its version are left as they are; the
+// token_exchange block is read only when it is managed (not null in the model).
+func (m *identityProviderModel) fromView(ctx context.Context, org string, v identityProviderView) {
+	if !m.TokenExchange.IsNull() {
+		m.TokenExchange = tokenExchangeFromView(v.TokenExchange, exchangeVersion(ctx, m.TokenExchange))
+	}
 	m.Organization = types.StringValue(org)
 	m.Slug = types.StringValue(v.Slug)
 	m.ID = types.StringValue(org + "/" + v.Slug)
@@ -381,8 +648,19 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 		return
 	}
 	org := plan.Organization.ValueString()
+	body := plan.createBody(secret.ValueString())
+	if !plan.TokenExchange.IsNull() {
+		var exSecret types.String
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("token_exchange").AtName("exchange_client_secret_wo"), &exSecret)...)
+		te, diags := tokenExchangeBody(ctx, plan.TokenExchange, exSecret.ValueString())
+		resp.Diagnostics.Append(diags...)
+		body["tokenExchange"] = te
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	var out identityProviderEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPost, r.path(org), nil, plan.createBody(secret.ValueString()), &out); err != nil {
+	if err := r.data.client.Do(ctx, http.MethodPost, r.path(org), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not create the identity provider", err)
 		return
 	}
@@ -403,8 +681,9 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 		}
 	}
 	version := plan.ClientSecretWOVersion
-	plan.fromView(org, out.IdentityProvider)
+	plan.fromView(ctx, org, out.IdentityProvider)
 	plan.ClientSecretWOVersion = version
+	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
@@ -430,9 +709,18 @@ func (r *identityProviderResource) Read(ctx context.Context, req resource.ReadRe
 		addError(&resp.Diagnostics, "Could not read the identity provider", err)
 		return
 	}
+	// The first read after an import takes token exchange from AuthProxy, so a configuration with the block plans a
+	// real diff against it (and one without plans its removal), instead of a silent overwrite.
+	if imported, diags := req.Private.GetKey(ctx, privImported); !diags.HasError() && string(imported) == "true" {
+		if state.TokenExchange.IsNull() && out.IdentityProvider.TokenExchange != nil {
+			state.TokenExchange = tokenExchangeFromView(out.IdentityProvider.TokenExchange, types.Int64Null())
+		}
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, privImported, nil)...)
+	}
 	version := state.ClientSecretWOVersion
-	state.fromView(org, out.IdentityProvider)
+	state.fromView(ctx, org, out.IdentityProvider)
 	state.ClientSecretWOVersion = version
+	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
@@ -457,14 +745,32 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
+	body := plan.updateBody(secret, displayNameInConfig)
+	if !plan.TokenExchange.IsNull() {
+		exSecret := ""
+		var te tokenExchangeModel
+		resp.Diagnostics.Append(plan.TokenExchange.As(ctx, &te, basetypes.ObjectAsOptions{})...)
+		if exchangeSecretDue(ctx, &te, state.TokenExchange, plan.Issuer, req.State) {
+			var s types.String
+			resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("token_exchange").AtName("exchange_client_secret_wo"), &s)...)
+			exSecret = s.ValueString()
+		}
+		block, diags := tokenExchangeBody(ctx, plan.TokenExchange, exSecret)
+		resp.Diagnostics.Append(diags...)
+		body["tokenExchange"] = block
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	var out identityProviderEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.updateBody(secret, displayNameInConfig), &out); err != nil {
+	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the identity provider", err)
 		return
 	}
 	version := plan.ClientSecretWOVersion
-	plan.fromView(org, out.IdentityProvider)
+	plan.fromView(ctx, org, out.IdentityProvider)
 	plan.ClientSecretWOVersion = version
+	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
@@ -495,5 +801,7 @@ func (r *identityProviderResource) ImportState(ctx context.Context, req resource
 	resp.Diagnostics.Append(resp.State.GetAttribute(ctx, path.Root("slug"), &slug)...)
 	if builtInIdPs[slug.ValueString()] {
 		resp.Diagnostics.AddError("Built-in provider", "google, github and microsoft are built in: attach them to sites, there is nothing to import.")
+		return
 	}
+	resp.Diagnostics.Append(resp.Private.SetKey(ctx, privImported, []byte("true"))...)
 }

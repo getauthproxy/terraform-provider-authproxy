@@ -57,3 +57,25 @@ func TestIdentityProviderSchemaShape(t *testing.T) {
 		t.Errorf("client_secret_wo_version: a plain optional number, kept in state")
 	}
 }
+
+// The token-exchange client secret is write-only and sensitive too, inside a block that is optional and never computed
+// (so an absent block stays absent: not managed).
+func TestIdentityProviderTokenExchangeSchema(t *testing.T) {
+	resp := &resource.SchemaResponse{}
+	newIdentityProviderResource().Schema(context.Background(), resource.SchemaRequest{}, resp)
+	block, ok := resp.Schema.Attributes["token_exchange"].(schema.SingleNestedAttribute)
+	if !ok || !block.Optional || block.Computed || block.Default != nil {
+		t.Fatalf("token_exchange: %+v", block)
+	}
+	for name, a := range block.Attributes {
+		if (a.IsWriteOnly() || a.IsSensitive()) != (name == "exchange_client_secret_wo") {
+			t.Errorf("%s: write-only %v, sensitive %v", name, a.IsWriteOnly(), a.IsSensitive())
+		}
+		if a.GetMarkdownDescription() == "" {
+			t.Errorf("%s: no description", name)
+		}
+	}
+	if len(block.Attributes) != len(tokenExchangeAttrTypes) {
+		t.Errorf("the attribute types (%d) must match the schema (%d)", len(tokenExchangeAttrTypes), len(block.Attributes))
+	}
+}

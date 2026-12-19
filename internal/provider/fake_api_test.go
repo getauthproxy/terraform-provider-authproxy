@@ -21,10 +21,12 @@ type fakeAPI struct {
 	policies map[string]map[string]any // slug → view
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
+	// exchangeUsers: identity providers whose users' tokens something exchanges (retainUserTokens can't go off).
+	exchangeUsers map[string]bool
 }
 
 func newFakeAPI(org string) *fakeAPI {
-	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, inUse: map[string]bool{}}
+	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -151,6 +153,13 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 			"redirectUri":           "https://authproxy.app/_auth/callback/oidc/idp_" + slug,
 			"backchannelLogoutUri":  "https://authproxy.app/_auth/backchannel-logout/idp_" + slug,
 			"postLogoutRedirectUri": "https://authproxy.app/_auth/logged-out"}
+		view["tokenExchange"], view["exchangeSecretConfigured"] = nil, false
+		if te, ok := body["tokenExchange"].(map[string]any); ok {
+			if msg := applyTokenExchange(view, oidc["issuer"].(string), te); msg != "" {
+				reply(400, map[string]any{"message": msg})
+				return
+			}
+		}
 		f.idps[slug] = view
 		reply(200, map[string]any{"success": true, "identityProvider": view})
 	case len(parts) == 4:
@@ -189,6 +198,50 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 					return
 				}
 			}
+			// Token exchange, as updateIdentityProvider: the exchange secret follows the issuer, retainUserTokens can't go
+			// off while something exchanges the users' tokens, an omitted block keeps the stored one.
+			newIssuer, _ := body["issuer"].(string)
+			if newIssuer == "" {
+				newIssuer = oidc["issuer"].(string)
+			}
+			before, _ := view["tokenExchange"].(map[string]any)
+			te, sentTE := body["tokenExchange"].(map[string]any)
+			afterClient := ""
+			if sentTE {
+				afterClient, _ = te["clientId"].(string)
+			} else if before != nil {
+				afterClient, _ = before["clientId"].(string)
+			}
+			// assertSecretsFollowEndpoints: the exchange secret follows the issuer and the effective endpoint's origin.
+			beforeEndpoint, afterEndpoint := oidc["issuer"].(string), newIssuer
+			if ep, ok := before["tokenEndpoint"].(string); ok && ep != "" {
+				beforeEndpoint = ep
+			}
+			if sentTE {
+				if ep, ok := te["tokenEndpoint"].(string); ok && ep != "" {
+					afterEndpoint = ep
+				}
+			} else if ep, ok := before["tokenEndpoint"].(string); ok && ep != "" {
+				afterEndpoint = ep
+			}
+			exchangeMoved := !sameIssuer(newIssuer, oidc["issuer"].(string)) || originOf(beforeEndpoint) != originOf(afterEndpoint)
+			if exchangeMoved && afterClient != "" && view["exchangeSecretConfigured"] == true && (!sentTE || te["exchangeClientSecret"] == nil) {
+				reply(400, map[string]any{"message": "Re-enter the token-exchange client secret when you change the issuer or the token endpoint, so it is never sent to a server it was not entered for"})
+				return
+			}
+			if sentTE && before != nil && before["retainUserTokens"] == true && te["retainUserTokens"] != true && f.exchangeUsers[parts[3]] {
+				reply(409, map[string]any{"message": "Can't stop keeping users' tokens: Wiki (MCP server) exchange them. Change their authentication first", "code": "in_use"})
+				return
+			}
+			if sentTE {
+				if msg := applyTokenExchange(view, newIssuer, te); msg != "" {
+					reply(400, map[string]any{"message": msg})
+					return
+				}
+			} else if ep, ok := before["tokenEndpoint"].(string); ok && ep != "" && !sameOriginURL(ep, newIssuer) {
+				reply(400, map[string]any{"message": "The token-exchange endpoint must stay on the identity provider's host; update it too"})
+				return
+			}
 			for k, v := range body {
 				switch k {
 				case "name":
@@ -198,7 +251,7 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 						v = nil
 					}
 					view["description"] = v
-				case "clientSecret":
+				case "clientSecret", "tokenExchange":
 				default:
 					if s, isStr := v.(string); isStr && s == "" {
 						continue // omitted keeps, as the API's optionalText
@@ -349,4 +402,42 @@ func (f *fakeAPI) accessPolicies(w http.ResponseWriter, r *http.Request, parts [
 			reply(200, map[string]any{"success": true})
 		}
 	}
+}
+
+// sameOriginURL compares URL origins as the server's sameOrigin does (lower-cased host, default port dropped).
+func sameOriginURL(a, b string) bool {
+	return originOf(a) != "" && originOf(a) == originOf(b)
+}
+
+// applyTokenExchange mirrors buildTokenExchangeColumns: the endpoint on the issuer's origin, a separate client with a
+// secret (given, or stored and kept); a sent block replaces the stored one. Returns an error message, or "".
+func applyTokenExchange(view map[string]any, issuer string, te map[string]any) string {
+	endpoint, _ := te["tokenEndpoint"].(string)
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint != "" && !sameOriginURL(endpoint, issuer) {
+		return "The token endpoint must be on the identity provider's own host (same origin as the issuer)"
+	}
+	clientID, _ := te["clientId"].(string)
+	clientID = strings.TrimSpace(clientID)
+	secret, _ := te["exchangeClientSecret"].(string)
+	configured := false
+	if clientID != "" {
+		if secret == "" && view["exchangeSecretConfigured"] != true {
+			return "A client secret is required for the separate token-exchange client"
+		}
+		configured = true
+	}
+	stored := map[string]any{"retainUserTokens": te["retainUserTokens"] == true, "tokenEndpoint": nil, "clientId": nil, "clientAuth": nil}
+	if endpoint != "" {
+		stored["tokenEndpoint"] = endpoint
+	}
+	if clientID != "" {
+		stored["clientId"] = clientID
+	}
+	if a, ok := te["clientAuth"].(string); ok && a != "" {
+		stored["clientAuth"] = a
+	}
+	view["tokenExchange"] = stored
+	view["exchangeSecretConfigured"] = configured
+	return ""
 }
