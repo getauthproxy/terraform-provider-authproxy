@@ -16,6 +16,7 @@ Indirect modules raised above the framework's choice (an `// indirect` require i
 | Module | Version | Why |
 |---|---|---|
 | `golang.org/x/net` | v0.64.0 | govulncheck: GO-2026-6611, -6612, -6617, -7051, -7052 in v0.48.0 (the framework's gRPC stack), reachable from the provider. Raising it also raised `golang.org/x/sys` and `golang.org/x/text`. Drop the line once the framework requires a fixed version. |
+| `google.golang.org/grpc` | v1.83.1 | govulncheck: GO-2026-4762, -6061, -6348, -6443 in v1.79.2 (the framework's plugin protocol). Raised `google.golang.org/genproto/googleapis/rpc` with it. Drop the line once the framework requires a fixed version. |
 
 Not used, on purpose:
 - `terraform-plugin-testing`: the end-to-end tests run the real `terraform` binary with `os/exec` and a fake API on
