@@ -15,7 +15,6 @@ import (
 // notYet: x-resources types the provider doesn't implement yet (ADR-067 §16). Remove an entry with the PR that adds it.
 var notYet = map[string]string{
 	"site":                        "§16 #10",
-	"registered_client":           "§16 #8",
 	"site_identity_provider":      "§16 #9",
 	"site_access_policy":          "§16 #9",
 	"site_service_account":        "§16 #9",
