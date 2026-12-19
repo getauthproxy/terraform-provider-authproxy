@@ -69,3 +69,19 @@ func TestProfileNamesFollowTheCLI(t *testing.T) {
 		}
 	}
 }
+
+func TestJSTrimMatchesJavaScript(t *testing.T) {
+	for in, want := range map[string]string{
+		"\uFEFFAcme\uFEFF": "Acme", "\u00A0a\u2028": "a", "\u3000a\t\n": "a", "a\u0085": "a\u0085", "\u200Ba": "\u200Ba",
+	} {
+		if got := jsTrim(in); got != want {
+			t.Errorf("jsTrim(%q) = %q, want %q", in, got, want)
+		}
+	}
+	if msg := trimmedText(1, 80).check("\uFEFFAcme"); msg == "" {
+		t.Error("a leading U+FEFF is refused (AuthProxy would trim it)")
+	}
+	if msg := trimmedText(1, 80).check("Acme\u0085"); msg != "" {
+		t.Errorf("a trailing U+0085 is kept by AuthProxy, so it is accepted: %s", msg)
+	}
+}

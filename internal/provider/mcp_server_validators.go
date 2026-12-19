@@ -83,7 +83,7 @@ func upstreamURL() stringRule {
 	return stringRule{desc: "an http(s) URL", check: func(v string) string {
 		u, err := url.Parse(v)
 		switch {
-		case strings.TrimSpace(v) != v:
+		case jsTrim(v) != v:
 			return "must not start or end with whitespace (AuthProxy trims it)"
 		case len(v) > 2048:
 			return "is too long (2048 characters at most)"
@@ -99,7 +99,7 @@ func absoluteURI() stringRule {
 	return stringRule{desc: "an absolute URI", check: func(v string) string {
 		u, err := url.Parse(v)
 		switch {
-		case strings.TrimSpace(v) != v:
+		case jsTrim(v) != v:
 			return "must not start or end with whitespace (AuthProxy trims it)"
 		case len(v) > 512:
 			return "is too long (512 characters at most)"
@@ -142,7 +142,7 @@ func localURLHint() stringRule {
 	return stringRule{desc: "an http(s) URL with a plain host", check: func(v string) string {
 		u, err := url.Parse(v)
 		switch {
-		case strings.TrimSpace(v) != v:
+		case jsTrim(v) != v:
 			return "must not start or end with whitespace (AuthProxy trims it)"
 		case len(v) > 2048:
 			return "must be at most 2048 characters"

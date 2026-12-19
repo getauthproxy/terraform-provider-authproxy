@@ -143,6 +143,7 @@ func TestEndToEndRegisteredClientPlanChecks(t *testing.T) {
 		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://App.example.com/cb\"]", "host in lower case"},
 		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com/a b\"]", "no spaces or control characters"},
 		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com/a\\tb\"]", "no spaces or control characters"},
+		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com/a\\uFEFFb\"]", "no spaces or control characters"},
 		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com:443/cb\"]", "default port"},
 		{"\n  client_type = \"public\"\n  redirect_uris = [\"http://localhost:80/cb\"]", "default port"},
 		{"\n  client_type = \"public\"\n  redirect_uris = [\"https://app.example.com:/cb\"]", "empty or default port"},

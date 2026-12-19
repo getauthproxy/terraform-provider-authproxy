@@ -326,7 +326,7 @@ func (r *accessPolicyResource) ValidateConfig(ctx context.Context, req resource.
 					fmt.Sprintf("%q is listed twice (AuthProxy keeps one).", v.ValueString()))
 			}
 			seen[v.ValueString()] = true
-			if google && v.ValueString() != strings.ToLower(strings.TrimSpace(v.ValueString())) {
+			if google && v.ValueString() != strings.ToLower(jsTrim(v.ValueString())) {
 				resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("claim").AtName("values"), "Invalid condition",
 					fmt.Sprintf("%q: a Google `hd` value is a domain, lowercase and without spaces (AuthProxy stores it that way).", v.ValueString()))
 			}

@@ -355,7 +355,7 @@ func exchangeSecretDue(ctx context.Context, te *tokenExchangeModel, current type
 // originOf: scheme://host[:port] of an absolute URL, lower-cased with the default port dropped, as a URL origin; "" when
 // it isn't one.
 func originOf(raw string) string {
-	u, err := url.Parse(strings.TrimSpace(raw))
+	u, err := url.Parse(jsTrim(raw))
 	if err != nil || u.Scheme == "" || u.Host == "" {
 		return ""
 	}
@@ -487,7 +487,7 @@ func exchangeVersion(ctx context.Context, block types.Object) types.Int64 {
 
 // sameIssuer compares issuers as AuthProxy does (trailing slashes ignored).
 func sameIssuer(a, b string) bool {
-	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
+	return strings.TrimRight(jsTrim(a), "/") == strings.TrimRight(jsTrim(b), "/")
 }
 
 func (m *identityProviderModel) groups() []string {
