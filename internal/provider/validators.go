@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"regexp"
 	"strings"
@@ -81,18 +82,49 @@ func slugValue() stringRule {
 	}
 }
 
-// httpsURL: an https:// URL with no surrounding spaces.
-func httpsURL() stringRule {
+// oidcIssuer: an https:// URL as AuthProxy stores it: no query or fragment, and no trailing slash (the server strips it,
+// which would make the applied value differ from the configuration; Auth0's issuers end in one: leave it out).
+func oidcIssuer() stringRule {
 	return stringRule{
-		desc: "an https:// URL",
+		desc: "an https:// issuer URL without a trailing slash",
 		check: func(v string) string {
 			u, err := url.Parse(v)
-			if strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || len(v) > 512 {
-				return "must be an https:// URL (512 characters at most)"
+			switch {
+			case strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "":
+				return "must be an https:// URL"
+			case u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(v, "?#"):
+				return "must not contain a query string or fragment"
+			case strings.HasSuffix(v, "/"):
+				return "must not end with a slash (AuthProxy strips it; write " + strings.TrimRight(v, "/") + ")"
 			}
 			return ""
 		},
 	}
+}
+
+// httpsOrigin: an https:// origin with no path, query or fragment (the ID-JAG issuer override).
+func httpsOrigin() stringRule {
+	return stringRule{
+		desc: "an https:// origin",
+		check: func(v string) string {
+			u, err := url.Parse(v)
+			if strings.TrimSpace(v) != v || err != nil || u.Scheme != "https" || u.Host == "" || u.Path != "" ||
+				u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(v, "?#") || u.User != nil {
+				return "must be an https:// origin with no path, e.g. https://acme.okta.com"
+			}
+			return ""
+		},
+	}
+}
+
+// secretText: 1..max characters, taken as given (secrets are not trimmed).
+func secretText(max int) stringRule {
+	return stringRule{desc: "a secret", check: func(v string) string {
+		if v == "" || len(v) > max {
+			return fmt.Sprintf("must be 1-%d characters", max)
+		}
+		return ""
+	}}
 }
 
 var claimRE = regexp.MustCompile(`^[A-Za-z0-9_.:/-]{1,128}$`)
@@ -155,3 +187,15 @@ func notBuiltInIdP() stringRule {
 		},
 	}
 }
+
+// matches: the whole value matches re.
+func matches(re *regexp.Regexp, what string) stringRule {
+	return stringRule{desc: what, check: func(v string) string {
+		if !re.MatchString(v) {
+			return "must be " + what
+		}
+		return ""
+	}}
+}
+
+var noControlRE = regexp.MustCompile(`^[^\x00-\x1f\x7f]{1,256}$`)

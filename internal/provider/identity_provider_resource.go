@@ -128,13 +128,13 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				MarkdownDescription: "Name in the dashboard."},
 			"description": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""),
 				Validators: []validator.String{trimmedText(0, 500)}, MarkdownDescription: "Free text; empty when not set."},
-			"issuer": schema.StringAttribute{Required: true, Validators: []validator.String{httpsURL()},
-				MarkdownDescription: "The OIDC issuer (`https://`). Changing it (or `client_id`) drops every stored IdP grant and sends users through sign-in again."},
+			"issuer": schema.StringAttribute{Required: true, Validators: []validator.String{oidcIssuer()},
+				MarkdownDescription: "The OIDC issuer (`https://`, no trailing slash). Changing it sends `client_secret_wo` again (AuthProxy requires the secret with a new issuer), drops every stored IdP grant and sends users through sign-in again."},
 			"client_id": schema.StringAttribute{Required: true, Validators: []validator.String{trimmedText(1, 512)},
 				MarkdownDescription: "The OAuth client id registered at the IdP."},
 			"client_secret_wo": schema.StringAttribute{Required: true, WriteOnly: true, Sensitive: true,
-				Validators:          []validator.String{trimmedText(1, 2048)},
-				MarkdownDescription: "The client secret. **Write-only** (Terraform 1.11+): never stored in state. Sent when the provider is created and when `client_secret_wo_version` changes."},
+				Validators:          []validator.String{secretText(2048)},
+				MarkdownDescription: "The client secret. **Write-only** (Terraform 1.11+): never stored in state. Sent when the provider is created, when `client_secret_wo_version` changes, and when `issuer` changes."},
 			"client_secret_wo_version": schema.Int64Attribute{Optional: true,
 				MarkdownDescription: "Change it to send `client_secret_wo` again (a rotation)."},
 			"scopes": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(defaultOIDCScopes),
@@ -142,7 +142,7 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				MarkdownDescription: "Scopes requested, separated by single spaces; must include `openid`. `openid email profile` when not set."},
 			"display_name": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keep,
 				Validators:          []validator.String{trimmedText(1, 60)},
-				MarkdownDescription: "The sign-in button's label; the provider's `name` when created without one."},
+				MarkdownDescription: "The sign-in button's label; the provider's `name` when created without one. Removing it from the configuration keeps the current label."},
 			"email_claim": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("email"), Validators: claim,
 				MarkdownDescription: "Claim holding the email (`email`)."},
 			"name_claim": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("name"), Validators: claim,
@@ -150,6 +150,7 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 			"sub_claim": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("sub"), Validators: claim,
 				MarkdownDescription: "Claim holding the stable user id (`sub`)."},
 			"groups_claim": schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true,
+				Validators:          []validator.List{eachString{rule: matches(noControlRE, "1-256 characters without control characters"), min: 1, max: 4}},
 				Default:             listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{types.StringValue("groups")})),
 				MarkdownDescription: "Path of the claim listing the user's groups, for group rules (`[\"groups\"]`)."},
 			"use_userinfo": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
@@ -158,14 +159,14 @@ func (r *identityProviderResource) Schema(_ context.Context, _ resource.SchemaRe
 				MarkdownDescription: "Trust emails without `email_verified`. Only for an IdP whose accounts the organization controls."},
 			"redirect": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: keep,
 				Validators:          []validator.String{oneOf("per_idp", "shared")},
-				MarkdownDescription: "Which redirect URI the IdP uses: `per_idp` (its own, the default since 2026-12-15) or `shared`. Register the new URI at the IdP before switching."},
+				MarkdownDescription: "Which redirect URI the IdP uses: `per_idp` (its own, the default since 2026-12-15) or `shared`. Register the new URI at the IdP before switching. Removing it from the configuration keeps the current one."},
 			"backchannel_logout": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
 				MarkdownDescription: "End AuthProxy sessions when people sign out at the IdP (register `backchannel_logout_uri` there)."},
 			"rp_logout": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
 				MarkdownDescription: "Signing out of a site also signs out of the IdP (register `post_logout_redirect_uri` there)."},
 			"id_jag": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
 				MarkdownDescription: "Accept Enterprise-Managed Authorization (ID-JAG) grants from this IdP. Owners and admins only."},
-			"id_jag_issuer": schema.StringAttribute{Optional: true, Validators: []validator.String{httpsURL()},
+			"id_jag_issuer": schema.StringAttribute{Optional: true, Validators: []validator.String{httpsOrigin()},
 				MarkdownDescription: "The ID-JAG issuer when it isn't the sign-in issuer (an origin on the same host). Owners and admins only."},
 			"id_jag_assume_email_verified": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(false),
 				MarkdownDescription: "Trust an ID-JAG's email without `email_verified`. Owners and admins only."},
@@ -192,6 +193,21 @@ func (r *identityProviderResource) Configure(_ context.Context, req resource.Con
 
 func (r *identityProviderResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	planOrganization(ctx, r.data, req, resp, "identity_provider_id", "redirect_uri", "backchannel_logout_uri", "post_logout_redirect_uri")
+	if req.Plan.Raw.IsNull() || req.State.Raw.IsNull() {
+		return
+	}
+	// AuthProxy derives redirect_uri from redirect: a switch changes it.
+	var planned, current types.String
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("redirect"), &planned)...)
+	resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("redirect"), &current)...)
+	if !planned.IsUnknown() && !planned.IsNull() && planned.ValueString() != current.ValueString() {
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("redirect_uri"), types.StringUnknown())...)
+	}
+}
+
+// sameIssuer compares issuers as AuthProxy does (trailing slashes ignored).
+func sameIssuer(a, b string) bool {
+	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
 }
 
 func (m *identityProviderModel) groups() []string {
@@ -391,9 +407,10 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	// The secret goes out only when its version changed (a rotation): Terraform can't compare a write-only value.
+	// The secret goes out when its version changed (a rotation: Terraform can't compare a write-only value), and when the
+	// issuer changes: AuthProxy refuses a new issuer without the secret, so it is never sent where it wasn't entered for.
 	secret := ""
-	if !plan.ClientSecretWOVersion.Equal(state.ClientSecretWOVersion) {
+	if !plan.ClientSecretWOVersion.Equal(state.ClientSecretWOVersion) || !sameIssuer(plan.Issuer.ValueString(), state.Issuer.ValueString()) {
 		var s types.String
 		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("client_secret_wo"), &s)...)
 		secret = s.ValueString()
@@ -430,7 +447,12 @@ func (r *identityProviderResource) Delete(ctx context.Context, req resource.Dele
 
 func (r *identityProviderResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	importEntity(ctx, req, resp)
-	if strings.Contains(req.ID, "/") && builtInIdPs[req.ID[strings.Index(req.ID, "/")+1:]] {
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	var slug types.String
+	resp.Diagnostics.Append(resp.State.GetAttribute(ctx, path.Root("slug"), &slug)...)
+	if builtInIdPs[slug.ValueString()] {
 		resp.Diagnostics.AddError("Built-in provider", "google, github and microsoft are built in: attach them to sites, there is nothing to import.")
 	}
 }

@@ -555,7 +555,7 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 			groups = g
 		}
 		oidc := map[string]any{
-			"issuer": body["issuer"], "clientId": body["clientId"], "scopes": str(body["scopes"], "openid email profile"),
+			"issuer": strings.TrimRight(body["issuer"].(string), "/"), "clientId": body["clientId"], "scopes": str(body["scopes"], "openid email profile"),
 			"displayName": str(body["displayName"], body["name"].(string)), "emailClaim": str(body["emailClaim"], "email"),
 			"nameClaim": str(body["nameClaim"], "name"), "subClaim": str(body["subClaim"], "sub"),
 			"assumeEmailVerified": body["assumeEmailVerified"] == true, "groupsClaim": groups,
@@ -584,6 +584,15 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 		case http.MethodGet:
 			reply(200, map[string]any{"identityProvider": view})
 		case http.MethodPatch:
+			// As identity-providers.ts: the issuer is stored without trailing slashes, a new issuer needs the secret
+			// (assertSecretsFollowEndpoints), and redirectUri follows redirect.
+			if iss, ok := body["issuer"].(string); ok && iss != "" {
+				body["issuer"] = strings.TrimRight(iss, "/")
+				if body["issuer"] != oidc["issuer"] && body["clientSecret"] == nil {
+					reply(400, map[string]any{"message": "Re-enter the client secret when you change the issuer or the token endpoint, so it is never sent to a server it was not entered for"})
+					return
+				}
+			}
 			for k, v := range body {
 				switch k {
 				case "name":
@@ -604,6 +613,11 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 					}
 					oidc[k] = v
 				}
+			}
+			if oidc["redirect"] == "shared" {
+				view["redirectUri"] = "https://authproxy.app/_auth/callback/oidc"
+			} else {
+				view["redirectUri"] = "https://authproxy.app/_auth/callback/oidc/" + view["id"].(string)
 			}
 			reply(200, map[string]any{"success": true, "identityProvider": view})
 		case http.MethodDelete:

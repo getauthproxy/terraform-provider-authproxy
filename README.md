@@ -88,16 +88,24 @@ resource "authproxy_identity_provider" "okta" {
 }
 ```
 
-- **The client secret is write-only** (Terraform 1.11+): it is sent when the provider is created and when
-  `client_secret_wo_version` changes, never stored in state or plan, and never read back. Changing only the secret's
-  value plans nothing: bump the version.
+- **The client secret is write-only** (Terraform 1.11+): it is sent when the provider is created, when
+  `client_secret_wo_version` changes, and when `issuer` changes (AuthProxy requires the secret with a new issuer, so it
+  is never sent where it wasn't entered for). It is never stored in state or plan, and never read back. Changing only
+  the secret's value plans nothing: bump the version.
+- `issuer` has no trailing slash (AuthProxy strips it; write `https://acme.auth0.com`, not `https://acme.auth0.com/`).
 - Every other setting is managed: scopes, claims (`email_claim`, `name_claim`, `sub_claim`, `groups_claim`),
   `use_userinfo`, `assume_email_verified`, `display_name`, `redirect`, `backchannel_logout`, `rp_logout`, and the ID-JAG
   settings (`id_jag`, `id_jag_issuer`, `id_jag_assume_email_verified`: owners and admins only). A setting removed from
-  the configuration goes back to its default.
+  the configuration goes back to its default, except `display_name` and `redirect`, which keep their current value.
+- A member who creates a provider with ID-JAG settings gets the create done and the ID-JAG update refused: the
+  resource is tainted and the next apply replaces it. Leave the ID-JAG settings to an owner or admin.
+- Clearing `description` needs AuthProxy's fix for clearing an IdP description (monorepo PR, ADR-067); until it is
+  deployed, a cleared description fails the apply with an inconsistent result.
 - Outputs to register at the IdP: `redirect_uri`, `backchannel_logout_uri`, `post_logout_redirect_uri`.
 - Changing `issuer` or `client_id` drops every stored IdP grant (users sign in again).
-- Outbound token exchange (`tokenExchange`, ADR-033) isn't managed yet: whatever is set stays as it is.
+- Outbound token exchange (`tokenExchange`, ADR-033) isn't managed yet: whatever is set stays as it is. An issuer
+  change that would need the token-exchange secret again (a separate exchange client) is refused by AuthProxy and
+  can't be repaired from Terraform until token exchange is managed: change it in the dashboard.
 - After an import, state has no `client_secret_wo_version`: the first apply sets it and sends the secret once.
 - A provider still attached to a site can't be deleted (AuthProxy answers `in_use`): detach it first.
 

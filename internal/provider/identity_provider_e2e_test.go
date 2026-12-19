@@ -145,6 +145,10 @@ func TestEndToEndIdentityProviderPlanChecks(t *testing.T) {
 		{idpConfig("\n  scopes = \"email profile\"", "s", 0), `include "openid"`},
 		{idpConfig("\n  email_claim = \"e mail\"", "s", 0), "letters, digits"},
 		{idpConfig("\n  redirect = \"both\"", "s", 0), "per_idp, shared"},
+		{strings.Replace(idpConfig("", "s", 0), `"https://acme.okta.com"`, `"https://acme.auth0.com/"`, 1), "must not end with a slash"},
+		{strings.Replace(idpConfig("", "s", 0), `"https://acme.okta.com"`, `"https://acme.okta.com?x=1"`, 1), "query string"},
+		{idpConfig("\n  groups_claim = []", "s", 0), "at least 1"},
+		{idpConfig("\n  id_jag_issuer = \"https://acme.okta.com/oauth2\"", "s", 0), "origin with no path"},
 	} {
 		dir := t.TempDir()
 		writeConfig(t, dir, c.cfg)
@@ -168,5 +172,54 @@ func TestEndToEndIdentityProviderInAHiddenOrganizationIsAnError(t *testing.T) {
 	code, out := h.tf(dir, "plan", "-input=false")
 	if code == 0 || !strings.Contains(strings.Join(strings.Fields(out), " "), `can't find the organization "acme"`) || strings.Contains(out, "will be created") {
 		t.Fatalf("want an error, not a re-create (%d):\n%s", code, out)
+	}
+}
+
+func TestEndToEndIdentityProviderIssuerChangeSendsTheSecret(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, idpConfig("", "s3cret", 1))
+	// A new issuer with the same secret version: AuthProxy needs the secret again, the provider sends it.
+	h.apply(dir, strings.Replace(idpConfig("", "s3cret", 1), "https://acme.okta.com", "https://login.acme.com", 1))
+	if _, b := h.api.lastRequest("PATCH"); b["clientSecret"] != "s3cret" || b["issuer"] != "https://login.acme.com" {
+		t.Fatalf("issuer change: %v", b)
+	}
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 0 {
+		t.Fatalf("no changes expected (%d):\n%s", code, out)
+	}
+}
+
+func TestEndToEndIdentityProviderRedirectSwitchUpdatesTheURI(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, idpConfig("", "s3cret", 0))
+	h.apply(dir, idpConfig("\n  redirect = \"shared\"", "s3cret", 0))
+	_, out := h.tf(dir, "state", "show", "authproxy_identity_provider.okta")
+	if !strings.Contains(strings.Join(strings.Fields(out), " "), `redirect_uri = "https://authproxy.app/_auth/callback/oidc"`) {
+		t.Fatalf("redirect_uri after the switch:\n%s", out)
+	}
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 0 {
+		t.Fatalf("no changes expected (%d):\n%s", code, out)
+	}
+}
+
+func TestEndToEndIdentityProviderImportRefusesBuiltIns(t *testing.T) {
+	h := newHarness(t)
+	for _, block := range []string{
+		`import {
+  to = authproxy_identity_provider.okta
+  id = "acme/google"
+}`,
+		`import {
+  to       = authproxy_identity_provider.okta
+  identity = { organization = "acme", slug = "github" }
+}`,
+	} {
+		dir := t.TempDir()
+		writeConfig(t, dir, strings.Replace(idpConfig("", "s", 0), `slug             = "okta"`, ``, 1)+block)
+		code, out := h.tf(dir, "plan", "-input=false")
+		if code == 0 || !strings.Contains(out, "Built-in provider") {
+			t.Fatalf("want the built-in refusal (%d):\n%s", code, out)
+		}
 	}
 }
