@@ -27,7 +27,7 @@ resource "authproxy_access_policy" "contractors_out" {
   name   = "No contractors"
   effect = "deny"
   rules = {
-    emails = ["*"]
-    claim  = { identity_provider = "okta", path = ["employeeType"], values = ["contractor"] }
+    # In a deny, empty emails and domains put no condition on the email.
+    claim = { identity_provider = "okta", path = ["employeeType"], values = ["contractor"] }
   }
 }
