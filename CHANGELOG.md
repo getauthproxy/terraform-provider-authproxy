@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credential write-only (`token_wo` + `token_wo_version`), token exchange and user connection blocks, identity headers
   and the signed identity JWT, AuthProxy Tunnel upstreams; the credential and identity never follow a URL to another
   host unannounced; import by id or identity.
+- The seven site attachments (`authproxy_site_identity_provider`, `_access_policy`, `_service_account`, `_mcp_server`,
+  `_registered_client`, `_rate_limit_policy`, `_tool_rate_limit_policy`): `<organization>/<site>/<key>` ids, settings
+  changed in place by attaching again, no `position` (order is display only: set it in the dashboard), a detach
+  outside Terraform re-attached, the last identity
+  provider of a web site left in place on destroy; import by id or identity.
 - `authproxy_registered_client`: public and confidential OAuth clients (redirect URIs, grants), the generated secret
   never stored; a type change replaces the client; import by id or identity.
 - `authproxy_identity_provider.token_exchange`: outbound token exchange settings, with the exchange client's secret

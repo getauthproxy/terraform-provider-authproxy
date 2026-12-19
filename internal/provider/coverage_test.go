@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/resource"
@@ -14,14 +15,7 @@ import (
 
 // notYet: x-resources types the provider doesn't implement yet (ADR-067 §16). Remove an entry with the PR that adds it.
 var notYet = map[string]string{
-	"site":                        "§16 #10",
-	"site_identity_provider":      "§16 #9",
-	"site_access_policy":          "§16 #9",
-	"site_service_account":        "§16 #9",
-	"site_mcp_server":             "§16 #9",
-	"site_rate_limit_policy":      "§16 #9",
-	"site_tool_rate_limit_policy": "§16 #9",
-	"site_registered_client":      "§16 #9",
+	"site": "§16 #10",
 }
 
 // xResources: the `x-resources` section of the dashboard's OpenAPI document (ADR-067 §5), kept whole in
@@ -32,7 +26,12 @@ type xResources struct {
 		Type string `json:"type"`
 	} `json:"resources"`
 	Attachments []struct {
-		Type string `json:"type"`
+		Type      string   `json:"type"`
+		Attach    string   `json:"attach"`
+		Detach    string   `json:"detach"`
+		Key       []string `json:"key"`
+		SiteField string   `json:"siteField"`
+		Position  string   `json:"position"`
 	} `json:"attachments"`
 }
 
@@ -123,5 +122,31 @@ func TestEndToEndRegistryResourcesSnapshotIsCurrent(t *testing.T) {
 	if !reflect.DeepEqual(live, want) {
 		got, _ := json.MarshalIndent(live, "", "  ")
 		t.Fatalf("x-resources changed: replace testdata/x-resources.json with the dashboard's (then implement or list in notYet):\n%s", got)
+	}
+}
+
+// Each attachment kind matches its x-resources entry: the key, where sites_get shows it, and the attach / detach
+// operations (sites_attach_<x> at sites/<site>/<segment>/attach). The entry's `position` describes the API; the
+// provider doesn't manage it (ADR-067 §16 "Attachment order"), so it isn't compared.
+func TestAttachmentKindsMatchTheRegistry(t *testing.T) {
+	byType := map[string]attachmentKind{}
+	for _, k := range attachmentKinds {
+		byType[k.typeName] = k
+	}
+	for _, a := range snapshot(t).Attachments {
+		k, ok := byType[a.Type]
+		if !ok {
+			t.Errorf("%s: no attachmentKind", a.Type)
+			continue
+		}
+		suffix := strings.TrimPrefix(a.Type, "site_")
+		if len(a.Key) != 1 || a.Key[0] != k.keyInput || a.SiteField != k.siteField ||
+			a.Attach != "sites_attach_"+suffix || a.Detach != "sites_detach_"+suffix {
+			t.Errorf("%s: registry %+v, kind %+v", a.Type, a, k)
+		}
+		delete(byType, a.Type)
+	}
+	for typ := range byType {
+		t.Errorf("attachmentKind %s isn't in x-resources", typ)
 	}
 }

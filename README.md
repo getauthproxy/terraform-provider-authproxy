@@ -220,6 +220,60 @@ resource "authproxy_registered_client" "cli" {
 - Output: `client_id`. A client still attached to a site can't be deleted (`in_use`); a destroy needs the `sites:delete`
   permission (owners and admins), as in the dashboard, and revokes the client's tokens.
 
+### Site attachments
+
+`authproxy_site_identity_provider`, `authproxy_site_access_policy`, `authproxy_site_service_account`,
+`authproxy_site_mcp_server`, `authproxy_site_registered_client`, `authproxy_site_rate_limit_policy` (per scope) and
+`authproxy_site_tool_rate_limit_policy` (per tool rule) attach an organization entity to a site.
+
+```hcl
+resource "authproxy_site_mcp_server" "wiki" {
+  site                    = "agents"
+  mcp_server              = authproxy_mcp_server.wiki.slug
+  namespace               = "wiki"
+  required_scope_override = "mcp:wiki"
+}
+
+resource "authproxy_site_rate_limit_policy" "callers" {
+  site   = "agents"
+  scope  = "caller"
+  policy = authproxy_rate_limit_policy.api.slug
+}
+```
+
+- Id and import: `<organization>/<site>/<key>` (the entity's slug, the scope, or the tool rule), or an identity block.
+- Changing the site or the key replaces the attachment; its settings (`policy`, the MCP `namespace`, `enabled` and
+  overrides) change in place by attaching again. Detached outside Terraform: the next plan attaches it again.
+- Order is display only (the sign-in buttons, the lists in the dashboard; it never changes who gets in) and is not managed
+  by Terraform: a new attachment goes last, existing ones keep their place, and a reorder in the dashboard is no change.
+  Set the order in the dashboard. An ordered resource with a single owner (say `authproxy_site_attachment_order`) can
+  come in a later version if users ask for it.
+- A create never takes over an attachment made outside Terraform (attaching again would overwrite its settings): it fails
+  and names the `terraform import` command. Exception: the built-in identity providers a new site starts with are adopted.
+- A web site keeps at least one identity provider: destroying the last one removes it from state with a warning and it
+  stays on the site. To replace a site's only provider, use `lifecycle { create_before_destroy = true }` (below), or the
+  old one stays beside the new one.
+- `-replace` (or a taint) of an attachment that has `create_before_destroy`: the new instance attaches the same key
+  before the old one is destroyed. A built-in identity provider is adopted and stays (the old instance doesn't detach
+  what its replacement holds); anything else fails as "Already attached": replace it without `create_before_destroy`.
+- The provider attaches and detaches one at a time per site (older AuthProxy versions check, then write).
+- Permissions: every attach and detach needs `dashboard:write` and the `sites:edit` permission (owners, admins,
+  members); a viewer's plan works, its apply is refused.
+
+```hcl
+resource "authproxy_site_identity_provider" "github" {
+  site              = "admin"
+  identity_provider = "github"
+
+  # Replacing a site's only provider (a change of identity_provider): attach the new one first.
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+```
+- AuthProxy's own site rules apply at apply time: service accounts, registered clients and rate limits on MCP / API sites,
+  MCP servers on MCP sites, tool limits on a federated MCP site with that namespace.
+
 ## Development
 
 Go (the version in `go.mod`; `GOTOOLCHAIN=auto` fetches it). `make test` runs the unit tests and the end-to-end
