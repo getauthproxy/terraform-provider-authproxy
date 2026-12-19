@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`client_secret_wo` + `client_secret_wo_version`), never in state; import by id or identity.
   `display_name` is sent only when set; a refused follow-up update deletes the new provider instead of leaving it tainted;
   a plan that changes `issuer` warns that the secret goes out with it.
+- `authproxy_rate_limit_policy`: minute / hour / day / week / month limits, at least one; import by id or identity.
 - `authproxy_identity_provider.token_exchange`: outbound token exchange settings, with the exchange client's secret
   write-only; an absent block is never sent and never reset.
 - `authproxy_access_policy`: allow and deny rules with every condition of access rules v2 (string claim values only);

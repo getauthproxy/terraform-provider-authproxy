@@ -19,6 +19,7 @@ type fakeAPI struct {
 	accounts map[string]map[string]any // slug → view
 	idps     map[string]map[string]any // slug → view
 	policies map[string]map[string]any // slug → view
+	limits   map[string]map[string]any // rate-limit policies: slug → view
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
 	// exchangeUsers: identity providers whose users' tokens something exchanges (retainUserTokens can't go off).
@@ -26,7 +27,7 @@ type fakeAPI struct {
 }
 
 func newFakeAPI(org string) *fakeAPI {
-	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
+	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -36,6 +37,10 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "rate-limit-policies" {
+		f.rateLimitPolicies(w, r, parts, body)
+		return
+	}
 	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "access-policies" {
 		f.accessPolicies(w, r, parts, body)
 		return
@@ -440,4 +445,91 @@ func applyTokenExchange(view map[string]any, issuer string, te map[string]any) s
 	view["tokenExchange"] = stored
 	view["exchangeSecretConfigured"] = configured
 	return ""
+}
+
+var rateLimitFields = []string{"requestsPerMinute", "requestsPerHour", "requestsPerDay", "requestsPerWeek", "requestsPerMonth"}
+
+// rateLimitPolicies behaves like the dashboard's rate_limit_policies_*: a limit sent as null is removed, an omitted
+// one kept, at least one must remain; "" clears the description.
+func (f *fakeAPI) rateLimitPolicies(w http.ResponseWriter, r *http.Request, parts []string, body map[string]any) {
+	reply := func(status int, v any) {
+		w.WriteHeader(status)
+		_ = json.NewEncoder(w).Encode(v)
+	}
+	atLeastOne := func(v map[string]any) bool {
+		for _, k := range rateLimitFields {
+			if v[k] != nil {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case len(parts) == 3 && r.Method == http.MethodGet:
+		list := []any{}
+		for _, v := range f.limits {
+			list = append(list, v)
+		}
+		reply(200, map[string]any{"rateLimitPolicies": list})
+	case len(parts) == 3 && r.Method == http.MethodPost:
+		slug, _ := body["slug"].(string)
+		if slug == "" {
+			slug = strings.ToLower(strings.ReplaceAll(body["name"].(string), " ", "-"))
+		}
+		if _, taken := f.limits[slug]; taken {
+			reply(409, map[string]any{"message": "A rate-limit policy with slug \"" + slug + "\" already exists", "code": "slug_taken"})
+			return
+		}
+		view := map[string]any{"id": "rlp_" + slug, "slug": slug, "name": body["name"], "description": nil}
+		if d, ok := body["description"].(string); ok && d != "" {
+			view["description"] = d
+		}
+		for _, k := range rateLimitFields {
+			view[k] = body[k]
+		}
+		if !atLeastOne(view) {
+			reply(400, map[string]any{"message": "Set at least one limit (per minute, hour, day, week or month)"})
+			return
+		}
+		f.limits[slug] = view
+		reply(200, map[string]any{"success": true, "rateLimitPolicy": view})
+	case len(parts) == 4:
+		view, ok := f.limits[parts[3]]
+		if !ok {
+			reply(404, map[string]any{"message": "Rate-limit policy not found", "code": "not_found"})
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			reply(200, map[string]any{"rateLimitPolicy": view})
+		case http.MethodPatch:
+			next := map[string]any{}
+			for k, v := range view {
+				next[k] = v
+			}
+			for k, v := range body {
+				if k == "description" && v == "" {
+					v = nil
+				}
+				next[k] = v
+			}
+			if !atLeastOne(next) {
+				reply(400, map[string]any{"message": "Set at least one limit (per minute, hour, day, week or month)"})
+				return
+			}
+			f.limits[parts[3]] = next
+			reply(200, map[string]any{"success": true, "rateLimitPolicy": next})
+		case http.MethodDelete:
+			if r.URL.Query().Get("confirm") != parts[3] {
+				reply(400, map[string]any{"message": "confirm doesn't name the target", "code": "confirmation_mismatch"})
+				return
+			}
+			if f.inUse[parts[3]] {
+				reply(409, map[string]any{"message": "This rate-limit policy is in use by service account ci. Remove it there first.", "code": "in_use"})
+				return
+			}
+			delete(f.limits, parts[3])
+			reply(200, map[string]any{"success": true})
+		}
+	}
 }

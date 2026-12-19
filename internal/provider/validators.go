@@ -271,3 +271,19 @@ func httpsURL() stringRule {
 		return ""
 	}}
 }
+
+// int64Range: a whole number from min to max.
+type int64Range struct{ min, max int64 }
+
+func (v int64Range) Description(context.Context) string {
+	return fmt.Sprintf("a whole number from %d to %d", v.min, v.max)
+}
+func (v int64Range) MarkdownDescription(ctx context.Context) string { return v.Description(ctx) }
+func (v int64Range) ValidateInt64(_ context.Context, req validator.Int64Request, resp *validator.Int64Response) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	if n := req.ConfigValue.ValueInt64(); n < v.min || n > v.max {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid value", fmt.Sprintf("must be from %d to %d, got %d", v.min, v.max, n))
+	}
+}

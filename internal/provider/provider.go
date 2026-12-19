@@ -137,7 +137,7 @@ func (p *authproxyProvider) Configure(ctx context.Context, req provider.Configur
 }
 
 func (p *authproxyProvider) Resources(context.Context) []func() resource.Resource {
-	return []func() resource.Resource{newServiceAccountResource, newIdentityProviderResource, newAccessPolicyResource}
+	return []func() resource.Resource{newServiceAccountResource, newIdentityProviderResource, newAccessPolicyResource, newRateLimitPolicyResource}
 }
 
 func (p *authproxyProvider) DataSources(context.Context) []func() datasource.DataSource {
