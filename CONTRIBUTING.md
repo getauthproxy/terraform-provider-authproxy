@@ -46,9 +46,11 @@ dashboard when `AUTHPROXY_CONTRACT_URL` is set:
 AUTHPROXY_CONTRACT_URL=http://localhost:8788 AUTHPROXY_CONTRACT_ORG=e2e go test -count=1 -run EndToEnd ./internal/provider/
 ```
 
-The URL must be a local dashboard that acts as its dev user (`LOCAL_DEV=true`): the harness signs in with a fake
-CLI and passes the signed-in scope as `X-Auth-Scope`, as AuthProxy's edge does. Every test destroys what it made,
-then deletes its prerequisites. In the AuthProxy monorepo, `make test-terraform-provider` builds the dashboard,
+The URL must be a local dashboard (loopback only) that acts as its dev user (`LOCAL_DEV=true`): the harness signs in
+with a fake CLI and passes the signed-in scope as `X-Auth-Scope`, as AuthProxy's edge does. Every test destroys what
+it made, then deletes what the server created for the provider and its prerequisites. Because of that cleanup, a test
+refuses to start when the organization already holds service accounts, identity providers or other entities the
+provider manages: use a fresh D1 (as `make test-terraform-provider` does), never your dev database. In the AuthProxy monorepo, `make test-terraform-provider` builds the dashboard,
 starts it on a fresh local D1, and runs this mode against the provider ref pinned in
 `packages/dashboard/tests/terraform-provider.ref` (or `TERRAFORM_PROVIDER_DIR`, a local checkout).
 

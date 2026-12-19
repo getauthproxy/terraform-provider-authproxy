@@ -38,8 +38,30 @@ type recorder struct {
 	org      string
 	scope    string
 	hidden   bool
+	contract bool     // hidden: ask the real server for an organization that doesn't exist, instead of answering here
 	requests []string // "METHOD path?query body"
 	bodies   []map[string]any
+	statuses []int // the answer's status, per request (0 until answered)
+}
+
+// statusWriter keeps the status the inner handler answered.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *statusWriter) Write(b []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(b)
 }
 
 func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -50,21 +72,78 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rc.mu.Lock()
 	rc.requests = append(rc.requests, fmt.Sprintf("%s %s?%s %s", r.Method, r.URL.Path, r.URL.RawQuery, strings.TrimSpace(string(raw))))
 	rc.bodies = append(rc.bodies, body)
+	rc.statuses = append(rc.statuses, 0)
+	i := len(rc.statuses) - 1
 	hidden, scope := rc.hidden, rc.scope
 	rc.mu.Unlock()
+	sw := &statusWriter{ResponseWriter: w}
+	defer func() {
+		rc.mu.Lock()
+		rc.statuses[i] = sw.status
+		rc.mu.Unlock()
+	}()
 	if r.Header.Get("Authorization") != "Bearer "+e2eToken {
-		w.WriteHeader(401)
-		_, _ = io.WriteString(w, `{"message":"Sign in again","code":"unauthorized"}`)
+		sw.WriteHeader(401)
+		_, _ = io.WriteString(sw, `{"message":"Sign in again","code":"unauthorized"}`)
 		return
 	}
 	if hidden && strings.HasPrefix(r.URL.Path, "/api/"+rc.org+"/") {
-		w.WriteHeader(404)
-		_, _ = io.WriteString(w, `{"message":"Organization not found","code":"not_found"}`)
-		return
+		if !rc.contract {
+			sw.WriteHeader(404)
+			_, _ = io.WriteString(sw, `{"message":"Organization not found","code":"not_found"}`)
+			return
+		}
+		// The real server's answer for an organization this sign-in can't see: one that doesn't exist.
+		r.URL.Path = "/api/" + hiddenOrgSlug + "/" + strings.TrimPrefix(r.URL.Path, "/api/"+rc.org+"/")
 	}
 	r.Header.Del("Authorization")
 	r.Header.Set("X-Auth-Scope", scope)
-	rc.inner.ServeHTTP(w, r)
+	rc.inner.ServeHTTP(sw, r)
+}
+
+// hiddenOrgSlug: an organization slug no dashboard has (hideOrg in contract mode).
+const hiddenOrgSlug = "tf-contract-no-such-org"
+
+// managedCollections: the collections this provider has resources for. Contract mode refuses to start on an
+// organization that already holds any of their entities (built-ins aside): its cleanup deletes what the provider
+// created, so it must never share an organization with real data.
+var managedCollections = []string{"service-accounts", "identity-providers"}
+
+// contractURL checks AUTHPROXY_CONTRACT_URL: a loopback http(s) URL only (the harness acts as an owner there).
+func contractURL(base string) (*url.URL, error) {
+	u, err := url.Parse(base)
+	if err != nil {
+		return nil, err
+	}
+	host := u.Hostname()
+	if (u.Scheme != "http" && u.Scheme != "https") || (host != "localhost" && host != "127.0.0.1" && host != "::1") {
+		return nil, fmt.Errorf("must be a local dashboard (http://localhost:<port> or 127.0.0.1), got %q", base)
+	}
+	return u, nil
+}
+
+// leftovers: the entities the organization already holds in the managed collections ("collection/slug").
+func (h *harness) leftovers() []string {
+	var out []string
+	for _, c := range managedCollections {
+		code, body := h.call(http.MethodGet, h.path(c), nil)
+		if code != 200 {
+			out = append(out, fmt.Sprintf("%s: GET answered %d", c, code))
+			continue
+		}
+		for _, list := range body {
+			items, _ := list.([]any)
+			for _, it := range items {
+				m, _ := it.(map[string]any)
+				if m == nil || m["builtIn"] == true {
+					continue
+				}
+				slug, _ := m["slug"].(string)
+				out = append(out, c+"/"+slug)
+			}
+		}
+	}
+	return out
 }
 
 type harness struct {
@@ -97,7 +176,7 @@ func newHarness(t *testing.T) *harness {
 	h := &harness{t: t, org: "acme", applied: map[string]bool{}}
 	var inner http.Handler
 	if base := os.Getenv("AUTHPROXY_CONTRACT_URL"); base != "" {
-		u, err := url.Parse(base)
+		u, err := contractURL(base)
 		if err != nil {
 			t.Fatalf("AUTHPROXY_CONTRACT_URL: %v", err)
 		}
@@ -114,7 +193,13 @@ func newHarness(t *testing.T) *harness {
 		h.api = newFakeAPI(h.org)
 		inner = h.api
 	}
-	h.rec = &recorder{inner: inner, org: h.org}
+	h.rec = &recorder{inner: inner, org: h.org, contract: h.contract}
+	if h.contract {
+		if left := h.leftovers(); len(left) > 0 {
+			t.Fatalf("contract mode: organization %q already holds %v. The cleanup deletes what the provider creates, so "+
+				"it runs only on an organization with none of these (a fresh D1, as `make test-terraform-provider` makes)", h.org, left)
+		}
+	}
 	h.srv = httptest.NewServer(h.rec)
 	t.Cleanup(h.srv.Close)
 
@@ -153,11 +238,13 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 		"AUTHPROXY_ORGANIZATION="+h.org,
 		"PATH="+filepath.Dir(tf)+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)
+	env := h.env
 	if h.contract {
 		// Nothing a test made outlives it: the dashboard's D1 is shared by every test of the run.
 		t.Cleanup(func() {
-			// Undo what the test changed in the sign-in, so the destroys can run.
+			// Undo what the test changed in the sign-in and the environment, so the destroys can run.
 			h.hideOrg(false)
+			h.env = env
 			h.signIn("dashboard:read dashboard:write offline_access")
 			for dir := range h.applied {
 				if code, out := h.tf(dir, "destroy", "-auto-approve", "-input=false"); code != 0 {
@@ -189,7 +276,9 @@ func (h *harness) createdByProvider() []string {
 	for i := len(h.rec.requests) - 1; i >= 0; i-- {
 		req := h.rec.requests[i]
 		slug, _ := h.rec.bodies[i]["slug"].(string)
-		if !strings.HasPrefix(req, prefix) || slug == "" {
+		// Only a create the server accepted: a refused one (slug taken, 401, 404) made nothing to delete, and its
+		// slug may name an entity that isn't the test's.
+		if !strings.HasPrefix(req, prefix) || slug == "" || h.rec.statuses[i] < 200 || h.rec.statuses[i] > 299 {
 			continue
 		}
 		collection := strings.SplitN(strings.TrimPrefix(req, prefix), "?", 2)[0]
@@ -370,11 +459,7 @@ func (h *harness) setInUse(collection, inputKey, slug string, inUse bool) {
 		return
 	}
 	if h.site == "" {
-		h.site = "tf-contract-" + strings.ToLower(strings.ReplaceAll(h.t.Name(), "/", "-"))
-		if len(h.site) > 50 {
-			h.site = h.site[:50]
-		}
-		h.site = strings.TrimRight(h.site, "-")
+		h.site = siteSlug(h.t.Name())
 		h.mustCall(http.MethodPost, h.path("sites"), map[string]any{"name": h.site, "slug": h.site, "backendUrl": "https://example.com"})
 		site := h.site
 		h.t.Cleanup(func() { h.call(http.MethodDelete, h.path("sites/"+site+"?confirm="+site), nil) })
@@ -399,4 +484,22 @@ func (h *harness) ensure(collection, slug string, body map[string]any) {
 			h.t.Logf("cleanup: delete %s/%s: %d %v", collection, slug, code, out)
 		}
 	})
+}
+
+// siteSlug: a valid site slug made from a test name (lowercase letters, digits and single hyphens, 50 at most).
+func siteSlug(testName string) string {
+	var b strings.Builder
+	b.WriteString("tf-contract-")
+	for _, r := range strings.ToLower(testName) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else if !strings.HasSuffix(b.String(), "-") {
+			b.WriteByte('-')
+		}
+	}
+	slug := b.String()
+	if len(slug) > 50 {
+		slug = slug[:50]
+	}
+	return strings.TrimRight(slug, "-")
 }
