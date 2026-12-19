@@ -13,7 +13,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
-	"github.com/hashicorp/terraform-plugin-framework/resource/schema/int64default"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/listdefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringdefault"
@@ -206,7 +205,7 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	strList := func(desc string, rule stringRule, max int) schema.ListAttribute {
 		return schema.ListAttribute{ElementType: types.StringType, Optional: true, Computed: true,
 			Default:    listdefault.StaticValue(types.ListValueMust(types.StringType, []attr.Value{})),
-			Validators: []validator.List{eachString{rule: rule, min: 0, max: max}}, MarkdownDescription: desc}
+			Validators: []validator.List{eachString{rule: rule, min: 0, max: max, unique: true}}, MarkdownDescription: desc}
 	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An organization's upstream MCP server, or a REST API described by an OpenAPI spec whose operations " +
@@ -303,13 +302,15 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"(on for an https URL you add, off for a public catalog server) and Terraform leaves it as it is."},
 			"identity_jwt": schema.BoolAttribute{Optional: true, Computed: true, PlanModifiers: keepBool,
 				MarkdownDescription: "Send a signed identity JWT (the attaching site's key). Same default as `identity_headers`."},
-			"identity_jwt_header_name": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(defaultAssertionHeader),
-				Validators:          []validator.String{stepHeaderName(defaultAssertionHeader)},
-				MarkdownDescription: "With `identity_jwt`: its header (`X-AuthProxy-Assertion`)."},
-			"identity_jwt_audience": schema.StringAttribute{Optional: true, Validators: []validator.String{trimmedText(1, 512)},
-				MarkdownDescription: "With `identity_jwt`: its `aud` (the server URL when not set)."},
-			"identity_jwt_ttl_seconds": schema.Int64Attribute{Optional: true, Computed: true, Default: int64default.StaticInt64(120),
-				Validators: []validator.Int64{int64Range{30, 3600}}, MarkdownDescription: "With `identity_jwt`: its lifetime (30-3600 s, 120)."},
+			"identity_jwt_header_name": schema.StringAttribute{Optional: true, Computed: true,
+				Validators: []validator.String{stepHeaderName(defaultAssertionHeader)},
+				MarkdownDescription: "With `identity_jwt = true`: its header (`X-AuthProxy-Assertion` when not set). Without " +
+					"`identity_jwt` in the configuration, AuthProxy's value, left as it is."},
+			"identity_jwt_audience": schema.StringAttribute{Optional: true, Computed: true, Validators: []validator.String{trimmedText(1, 512)},
+				MarkdownDescription: "With `identity_jwt = true`: its `aud` (the server URL when not set). Without `identity_jwt`, AuthProxy's."},
+			"identity_jwt_ttl_seconds": schema.Int64Attribute{Optional: true, Computed: true,
+				Validators:          []validator.Int64{int64Range{30, 3600}},
+				MarkdownDescription: "With `identity_jwt = true`: its lifetime (30-3600 s, 120 when not set). Without `identity_jwt`, AuthProxy's."},
 			"timeout_ms": schema.Int64Attribute{Optional: true, Validators: []validator.Int64{int64Range{1000, 120000}},
 				MarkdownDescription: "Per-call timeout in ms (1,000-120,000); AuthProxy's built-in values when not set (MCP 10 s, OpenAPI 15 s)."},
 			"tool_filter": schema.SingleNestedAttribute{Optional: true,
@@ -417,7 +418,7 @@ func (r *mcpServerResource) ValidateConfig(ctx context.Context, req resource.Val
 	if !takesToken && (isSet(c.TokenWO) || isSet(c.TokenWOVersion)) {
 		bad("token_wo", `token_wo and token_wo_version are for auth_type "bearer", "api_key" or "shared_secret"`)
 	}
-	if auth == "shared_secret" && isKnown(c.TokenWO) && len(c.TokenWO.ValueString()) < minSharedSecret {
+	if auth == "shared_secret" && isKnown(c.TokenWO) && utf16Len(c.TokenWO.ValueString()) < minSharedSecret {
 		bad("token_wo", "a shared secret needs at least 32 characters (or leave token_wo out to have AuthProxy generate one)")
 	}
 	if isSet(c.TokenWOVersion) && !isSet(c.TokenWO) {
@@ -451,8 +452,7 @@ func (r *mcpServerResource) ValidateConfig(ctx context.Context, req resource.Val
 		checkExchangeTarget(&te, &resp.Diagnostics)
 	}
 	// The JWT's settings go with identity_jwt = true (AuthProxy keeps no settings for an assertion that is off).
-	jwtSettings := isSet(c.IdentityJWTAudience) || (isKnown(c.IdentityJWTHeaderName) && c.IdentityJWTHeaderName.ValueString() != defaultAssertionHeader) ||
-		(isKnown(c.IdentityJWTTTLSeconds) && c.IdentityJWTTTLSeconds.ValueInt64() != 120)
+	jwtSettings := isSet(c.IdentityJWTAudience) || isSet(c.IdentityJWTHeaderName) || isSet(c.IdentityJWTTTLSeconds)
 	if jwtSettings && !c.IdentityJWT.IsUnknown() && !c.IdentityJWT.ValueBool() {
 		bad("identity_jwt", "identity_jwt_header_name, identity_jwt_audience and identity_jwt_ttl_seconds need identity_jwt = true")
 	}
@@ -528,12 +528,17 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	// while the tunnel doesn't change.
 	if cfg.URL.IsNull() {
 		switch {
-		case creating, !plan.Tunnel.Equal(state.Tunnel):
+		case creating, tunnelPathOf(ctx, plan.Tunnel) != tunnelPathOf(ctx, state.Tunnel):
 			plan.URL = types.StringUnknown()
 		default:
 			plan.URL = state.URL
 		}
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("url"), plan.URL)...)
+	}
+	r.planIdentityJWT(ctx, creating, &cfg, &state, resp)
+	if !creating && isSet(state.Tunnel) && plan.Tunnel.IsNull() && cfg.URL.IsNull() {
+		resp.Diagnostics.AddAttributeError(path.Root("url"), "Missing value",
+			"removing the tunnel needs url: AuthProxy switches the server back to a public URL")
 	}
 	// ADR-045: identity never follows a URL to another host silently: the change says again what the new host receives.
 	if !creating && r.urlMoved(&plan, &state) && (state.IdentityHeaders.ValueBool() || state.IdentityJWT.ValueBool()) &&
@@ -573,6 +578,47 @@ func (r *mcpServerResource) ModifyPlan(ctx context.Context, req resource.ModifyP
 	}
 }
 
+// tunnelPathOf: the tunnel's path, or "\x00none" without a tunnel (the hint alone never changes the URL).
+func tunnelPathOf(ctx context.Context, o types.Object) string {
+	if !isKnown(o) {
+		if o.IsUnknown() {
+			return "\x00unknown"
+		}
+		return "\x00none"
+	}
+	var t tunnelModel
+	o.As(ctx, &t, basetypes.ObjectAsOptions{})
+	if t.Path.IsUnknown() {
+		return "\x00unknown"
+	}
+	return t.Path.ValueString()
+}
+
+// planIdentityJWT plans the JWT's settings. With identity_jwt in the configuration: the configured ones, defaults for
+// the rest (sent whole); off, AuthProxy keeps none (the defaults are shown). Without it: AuthProxy's, left as they are
+// (unknown on create, where AuthProxy decides).
+func (r *mcpServerResource) planIdentityJWT(ctx context.Context, creating bool, cfg, state *mcpServerModel, resp *resource.ModifyPlanResponse) {
+	header, aud, ttl := cfg.IdentityJWTHeaderName, cfg.IdentityJWTAudience, cfg.IdentityJWTTTLSeconds
+	switch {
+	case cfg.IdentityJWT.IsUnknown():
+		header, aud, ttl = types.StringUnknown(), types.StringUnknown(), types.Int64Unknown()
+	case isKnown(cfg.IdentityJWT):
+		if header.IsNull() {
+			header = types.StringValue(defaultAssertionHeader)
+		}
+		if ttl.IsNull() {
+			ttl = types.Int64Value(120)
+		}
+	case creating:
+		header, aud, ttl = types.StringUnknown(), types.StringUnknown(), types.Int64Unknown()
+	default:
+		header, aud, ttl = state.IdentityJWTHeaderName, state.IdentityJWTAudience, state.IdentityJWTTTLSeconds
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("identity_jwt_header_name"), header)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("identity_jwt_audience"), aud)...)
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("identity_jwt_ttl_seconds"), ttl)...)
+}
+
 // urlMoved: whether the apply moves the server to another origin (a new URL's host, or to or from its tunnel; a path
 // change on the tunnel keeps its origin).
 func (r *mcpServerResource) urlMoved(plan, state *mcpServerModel) bool {
@@ -591,11 +637,21 @@ func (r *mcpServerResource) tokenDue(plan, state *mcpServerModel) bool {
 	return !plan.TokenWOVersion.Equal(state.TokenWOVersion) || !plan.AuthType.Equal(state.AuthType) || r.urlMoved(plan, state)
 }
 
+// authSends: which auth inputs a write sends. On update, the type, the token-exchange target and the connection link
+// only when they change (or, for the target, on a host move, which AuthProxy refuses without it): sent again, AuthProxy
+// re-checks them against the identity provider, the connection provider and every attached site, so an unrelated
+// change could start failing after a change elsewhere.
+type authSends struct{ authType, exchange, connection bool }
+
+var sendAllAuth = authSends{true, true, true}
+
 // authFields adds the auth inputs of the planned auth type (the token only when given).
-func (m *mcpServerModel) authFields(ctx context.Context, b map[string]any, token string) diag.Diagnostics {
+func (m *mcpServerModel) authFields(ctx context.Context, b map[string]any, token string, send authSends) diag.Diagnostics {
 	var diags diag.Diagnostics
 	auth := m.AuthType.ValueString()
-	b["authType"] = auth
+	if send.authType {
+		b["authType"] = auth
+	}
 	if token != "" {
 		b["token"] = token
 	}
@@ -605,6 +661,9 @@ func (m *mcpServerModel) authFields(ctx context.Context, b map[string]any, token
 	case "shared_secret":
 		b["secretHeaderName"] = m.SecretHeaderName.ValueString()
 	case "token_exchange":
+		if !send.exchange {
+			break
+		}
 		var te exchangeTargetModel
 		diags.Append(m.TokenExchange.As(ctx, &te, basetypes.ObjectAsOptions{})...)
 		t := map[string]any{"identityProvider": te.IdentityProvider.ValueString(), "subject": te.Subject.ValueString(), "profile": te.Profile.ValueString()}
@@ -619,6 +678,9 @@ func (m *mcpServerModel) authFields(ctx context.Context, b map[string]any, token
 		}
 		b["tokenExchange"] = t
 	case "connection":
+		if !send.connection {
+			break
+		}
 		var c connectionModel
 		diags.Append(m.Connection.As(ctx, &c, basetypes.ObjectAsOptions{})...)
 		b["connection"] = map[string]any{"provider": c.Provider.ValueString(), "headerName": c.HeaderName.ValueString(),
@@ -694,7 +756,7 @@ func (m *mcpServerModel) createBody(ctx context.Context, cfg *mcpServerModel, to
 	if m.Kind.ValueString() == "openapi" {
 		b["spec"] = m.specInput()
 	}
-	diags.Append(m.authFields(ctx, b, token)...)
+	diags.Append(m.authFields(ctx, b, token, sendAllAuth)...)
 	m.identityFields(b, cfg)
 	if isKnown(m.TimeoutMS) {
 		b["timeoutMs"] = m.TimeoutMS.ValueInt64()
@@ -711,7 +773,7 @@ func (m *mcpServerModel) createBody(ctx context.Context, cfg *mcpServerModel, to
 
 // updateBody is mcp_servers_update's input: every managed field (null where the API removes, as an omitted field is
 // kept). The spec and the tunnel only when they change (a sent spec is fetched and compiled again).
-func (m *mcpServerModel) updateBody(ctx context.Context, cfg, state *mcpServerModel, token string) (map[string]any, diag.Diagnostics) {
+func (m *mcpServerModel) updateBody(ctx context.Context, cfg, state *mcpServerModel, token string, moved bool) (map[string]any, diag.Diagnostics) {
 	var diags diag.Diagnostics
 	b := map[string]any{"name": m.Name.ValueString(), "description": m.Description.ValueString(), "enabled": m.Enabled.ValueBool()}
 	if isKnown(cfg.URL) && (cfg.URL.ValueString() != state.URL.ValueString() || !isKnown(m.Tunnel) && isKnown(state.Tunnel)) {
@@ -728,7 +790,12 @@ func (m *mcpServerModel) updateBody(ctx context.Context, cfg, state *mcpServerMo
 	if m.Kind.ValueString() == "openapi" && (!m.SpecURL.Equal(state.SpecURL) || !m.SpecDocument.Equal(state.SpecDocument)) {
 		b["spec"] = m.specInput()
 	}
-	diags.Append(m.authFields(ctx, b, token)...)
+	switched := !m.AuthType.Equal(state.AuthType)
+	diags.Append(m.authFields(ctx, b, token, authSends{
+		authType:   switched,
+		exchange:   switched || moved || !m.TokenExchange.Equal(state.TokenExchange),
+		connection: switched || !m.Connection.Equal(state.Connection),
+	})...)
 	m.identityFields(b, cfg)
 	b["timeoutMs"] = nil
 	if isKnown(m.TimeoutMS) {
@@ -912,7 +979,7 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 		token = cfg.TokenWO.ValueString()
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
-	body, diags := plan.updateBody(ctx, &cfg, &state, token)
+	body, diags := plan.updateBody(ctx, &cfg, &state, token, r.urlMoved(&plan, &state))
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return

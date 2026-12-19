@@ -238,6 +238,17 @@ func TestEndToEndMCPServerOpenAPI(t *testing.T) {
 		t.Fatalf("a changed spec is sent: %v", b)
 	}
 	noChanges(t, h, dir, "after the new spec")
+	// An import can't read the inline document back: it plans spec_document once, nothing else.
+	other := t.TempDir()
+	writeConfig(t, other, mcpConfig(hcl("Wiki v2")))
+	if code, out := h.tf(other, "import", "-input=false", "authproxy_mcp_server.wiki", h.org+"/wiki"); code != 0 {
+		t.Fatalf("import (%d):\n%s", code, out)
+	}
+	code, out := h.tf(other, "plan", "-input=false")
+	if code != 0 || !strings.Contains(flat(out), "+ spec_document") || !strings.Contains(flat(out), "1 to change") {
+		t.Fatalf("import plans spec_document (%d):\n%s", code, out)
+	}
+	h.tf(other, "state", "rm", "authproxy_mcp_server.wiki")
 }
 
 // A new spec keeps the base URL (AuthProxy takes the spec's server on create only), so it is no move to another host:
@@ -361,6 +372,15 @@ func TestEndToEndMCPServerTunnel(t *testing.T) {
 		t.Fatalf("state:\n%s", st)
 	}
 	noChanges(t, h, dir, "after create")
+	importNoChanges(t, h, mcpConfig(cfg))
+	// The hint alone: the URL doesn't change.
+	hinted := strings.Replace(mcpConfig(cfg), "localhost:3000", "localhost:4000", 1)
+	writeConfig(t, dir, hinted)
+	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || strings.Contains(flat(out), "url = (known after apply)") ||
+		strings.Contains(flat(out), "~ url") {
+		t.Fatalf("a hint change plans no new url (%d):\n%s", code, out)
+	}
+	h.apply(dir, hinted)
 	// Another path, the hint removed.
 	h.apply(dir, strings.Replace(mcpConfig(cfg), `path           = "/mcp"`+"\n    local_url_hint = \"http://localhost:3000\"", `path = "/v2"`, 1))
 	_, b = h.lastRequest("PATCH")
@@ -418,6 +438,9 @@ func TestEndToEndMCPServerPlanChecks(t *testing.T) {
 		{url + "\n  auth_type = \"connection\"", `user_connection block goes with auth_type "connection"`},
 		{"\n  auth_type = \"connection\"\n  user_connection = { provider = \"github\" }\n  tunnel = {}", "a connection server calls a third-party API"},
 		{url + "\n  identity_jwt = false\n  identity_jwt_ttl_seconds = 300", "need identity_jwt = true"},
+		{url + "\n  identity_jwt_ttl_seconds = 300", "need identity_jwt = true"},
+		{"\n  url = \"https://api.github.com/mcp\"\n  auth_type = \"connection\"\n  user_connection = { provider = \"gh\", required_scopes = [\"repo\", \"repo\"] }", "is listed twice"},
+		{url + "\n  auth_type = \"shared_secret\"\n  token_wo = \"" + strings.Repeat("\U0001F600", 10) + "\"", "a shared secret needs at least 32 characters"},
 		{"\n  url = \"http://mcp.example.com/mcp\"\n  identity_headers = true", "the user's identity is sent only over https"},
 		{"\n  url = \"http://mcp.example.com/mcp\"\n  auth_type = \"shared_secret\"", "a shared secret is sent only over https"},
 		{"\n  url = \" https://mcp.example.com\"", "must not start or end with whitespace"},
@@ -483,4 +506,124 @@ func TestEndToEndMCPServerUserConnection(t *testing.T) {
 		t.Fatalf("update: %v", b)
 	}
 	noChanges(t, h, dir, "after the scheme")
+	final := strings.Replace(mcpConfig(cfg), `required_scopes = ["repo"]`, `scheme = "token"`, 1)
+	h.apply(dir, strings.Replace(final, `name = "Wiki"`, `name = "GitHub"`, 1))
+	if _, b = h.lastRequest("PATCH"); b["connection"] != nil || b["authType"] != nil {
+		t.Fatalf("an unrelated change doesn't resend the link: %v", b)
+	}
+	importNoChanges(t, h, strings.Replace(final, `name = "Wiki"`, `name = "GitHub"`, 1))
+}
+
+// importNoChanges imports the server into a fresh directory with the same configuration and expects no changes.
+func importNoChanges(t *testing.T, h *harness, config string) {
+	t.Helper()
+	other := t.TempDir()
+	writeConfig(t, other, config)
+	if code, out := h.tf(other, "import", "-input=false", "authproxy_mcp_server.wiki", h.org+"/wiki"); code != 0 {
+		t.Fatalf("import (%d):\n%s", code, out)
+	}
+	noChanges(t, h, other, "after import")
+	h.tf(other, "state", "rm", "authproxy_mcp_server.wiki")
+}
+
+// Review #7 finding 1: with identity_jwt never set, the JWT's settings are AuthProxy's, changed outside or left from an
+// earlier configuration: Terraform leaves them as they are (no plan back to the defaults, no inconsistent result).
+func TestEndToEndMCPServerJWTSettingsLeftAloneWhenUnset(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	url := "\n  url = \"https://mcp.example.com/mcp\""
+	h.apply(dir, mcpConfig(url))
+	h.mustCall("PATCH", h.path("mcp-servers/wiki"), map[string]any{"identityAssertion": map[string]any{"method": "signed_jwt",
+		"config": map[string]any{"ttlSeconds": 600}}})
+	noChanges(t, h, dir, "after the dashboard's ttl")
+	h.apply(dir, mcpConfig(url+"\n  description = \"x\""))
+	if st := readState(t, dir); !strings.Contains(st, `"identity_jwt_ttl_seconds": 600`) {
+		t.Fatalf("state keeps AuthProxy's ttl:\n%s", st)
+	}
+
+	// Scenario B: identity_jwt and its ttl set, then both lines removed.
+	dir2 := t.TempDir()
+	h.deleteOutside("mcp-servers", "wiki")
+	h.apply(dir2, mcpConfig(url+"\n  identity_jwt = true\n  identity_jwt_ttl_seconds = 300"))
+	writeConfig(t, dir2, mcpConfig(url))
+	noChanges(t, h, dir2, "after removing identity_jwt and its ttl")
+	h.apply(dir2, mcpConfig(url+"\n  description = \"y\""))
+	if _, b := h.lastRequest("PATCH"); b["identityAssertion"] != nil {
+		t.Fatalf("an unset identity_jwt isn't sent: %v", b)
+	}
+	h.tf(dir, "state", "rm", "authproxy_mcp_server.wiki")
+}
+
+// Review #7 finding 3: an unrelated change doesn't send the auth settings again (AuthProxy would re-check them against
+// the identity provider, the connection provider and every attached site).
+func TestEndToEndMCPServerUnrelatedChangeKeepsAuthUnsent(t *testing.T) {
+	h := newHarness(t)
+	h.ensure("identity-providers", "tf-mcp-okta2", map[string]any{"name": "Okta MCP 2", "issuer": "https://okta.example.com",
+		"clientId": "client", "clientSecret": "secret", "tokenExchange": map[string]any{"retainUserTokens": true}})
+	dir := t.TempDir()
+	cfg := `
+  url              = "https://mcp.example.com/mcp"
+  identity_headers = false
+  identity_jwt     = false
+  auth_type        = "token_exchange"
+  token_exchange = {
+    identity_provider = "tf-mcp-okta2"
+    subject           = "authproxy_jwt"
+    profile           = "rfc8693"
+    audience          = "api://wiki"
+  }`
+	h.apply(dir, mcpConfig(cfg))
+	h.apply(dir, mcpConfig(cfg+"\n  description = \"renamed\""))
+	_, b := h.lastRequest("PATCH")
+	for _, k := range []string{"authType", "tokenExchange", "connection"} {
+		if _, sent := b[k]; sent {
+			t.Fatalf("%s isn't sent on an unrelated change: %v", k, b)
+		}
+	}
+	// A host move sends the target again (AuthProxy refuses a move without it), and the target change too.
+	h.apply(dir, mcpConfig(strings.Replace(cfg, "mcp.example.com", "wiki.example.org", 1)))
+	if _, b = h.lastRequest("PATCH"); b["tokenExchange"] == nil {
+		t.Fatalf("a host move sends the target: %v", b)
+	}
+	moved := strings.Replace(cfg, "mcp.example.com", "wiki.example.org", 1)
+	h.apply(dir, mcpConfig(strings.Replace(moved, "api://wiki", "api://wiki2", 1)))
+	if _, b = h.lastRequest("PATCH"); b["tokenExchange"] == nil {
+		t.Fatalf("a changed target is sent: %v", b)
+	}
+	importNoChanges(t, h, mcpConfig(strings.Replace(moved, "api://wiki", "api://wiki2", 1)))
+}
+
+// Review #7 finding 4: removing the tunnel of an OpenAPI API needs url, refused at plan time.
+func TestEndToEndMCPServerOpenAPITunnelRemovalNeedsURL(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	spec := "\n  kind = \"openapi\"\n  identity_headers = false\n  identity_jwt = false\n  spec_document = jsonencode({ openapi = \"3.0.3\", " +
+		"info = { title = \"W\", version = \"1\" }, servers = [{ url = \"https://api.example.com\" }], paths = { \"/p\" = { get = { " +
+		"operationId = \"list\", responses = { \"200\" = { description = \"ok\" } } } } } })"
+	h.apply(dir, mcpConfig(spec+"\n  tunnel = { path = \"/api\" }"))
+	writeConfig(t, dir, mcpConfig(spec))
+	code, out := h.tf(dir, "plan", "-input=false")
+	if code == 0 || !strings.Contains(flat(out), "removing the tunnel needs url") {
+		t.Fatalf("want the plan error (%d):\n%s", code, out)
+	}
+}
+
+// Switching to a shared secret without token_wo: AuthProxy generates it (a warning, nothing stored); a later host move
+// then needs token_wo (the generated secret never follows a URL either).
+func TestEndToEndMCPServerSwitchToGeneratedSharedSecret(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, mcpConfig("\n  url = \"https://mcp.example.com/mcp\"\n  identity_headers = false\n  identity_jwt = false"))
+	writeConfig(t, dir, mcpConfig("\n  url = \"https://mcp.example.com/mcp\"\n  identity_headers = false\n  identity_jwt = false\n  auth_type = \"shared_secret\""))
+	code, out := h.tf(dir, "apply", "-auto-approve", "-input=false")
+	if code != 0 || !strings.Contains(flat(out), "AuthProxy generates the shared secret") {
+		t.Fatalf("want the warning (%d):\n%s", code, out)
+	}
+	if st := readState(t, dir); strings.Contains(st, "minted") {
+		t.Fatalf("nothing stored:\n%s", st)
+	}
+	writeConfig(t, dir, mcpConfig("\n  url = \"https://wiki.example.org/mcp\"\n  identity_headers = false\n  identity_jwt = false\n  auth_type = \"shared_secret\""))
+	if code, out = h.tf(dir, "plan", "-input=false"); code == 0 || !strings.Contains(flat(out), "moves to another host") {
+		t.Fatalf("a move needs token_wo (%d):\n%s", code, out)
+	}
 }
