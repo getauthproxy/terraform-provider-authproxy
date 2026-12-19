@@ -241,3 +241,22 @@ func claimSegment() stringRule {
 		return ""
 	}}
 }
+
+// ruleString: a string inside an access rule, as the access-rules validator takes it: 1-256 UTF-8 bytes (not
+// characters), no control characters, and with trimmed, no leading or trailing whitespace (groups, claim path
+// segments; claim values are compared as given).
+func ruleString(trimmed bool) stringRule {
+	return stringRule{desc: "1-256 bytes without control characters", check: func(v string) string {
+		switch {
+		case strings.TrimSpace(v) == "":
+			return "must not be empty"
+		case len(v) > 256:
+			return "is too long (256 bytes at most in UTF-8)"
+		case !noControlRE.MatchString(v):
+			return "must not contain control characters"
+		case trimmed && strings.TrimSpace(v) != v:
+			return "must not start or end with whitespace"
+		}
+		return ""
+	}}
+}

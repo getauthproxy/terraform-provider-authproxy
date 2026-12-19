@@ -174,6 +174,9 @@ func TestEndToEndAccessPolicyPlanChecks(t *testing.T) {
 		{`require_identity_providers = [{ identity_provider = "microsoft", tenants = ["NOT-A-GUID"] }]`, "tenant id"},
 		{`claim = { identity_provider = "okta", path = ["dept"], values = [] }`, "at least one value"},
 		{`github = { orgs = ["Acme"] }`, "lowercase"},
+		{`claim = { identity_provider = "okta", path = ["a", "b", "c", "d", "e"], values = ["x"] }`, "4 at most"},
+		{`claim = { identity_provider = "okta", path = [" dept"], values = ["x"] }`, "start or end with whitespace"},
+		{`groups = { identity_provider = "okta", groups = ["` + strings.Repeat("é", 129) + `"] }`, "256 bytes"},
 	} {
 		dir := t.TempDir()
 		writeConfig(t, dir, `
