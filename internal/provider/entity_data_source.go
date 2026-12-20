@@ -14,7 +14,6 @@ package provider
 import (
 	"context"
 	"fmt"
-	"reflect"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -36,16 +35,25 @@ type entityDataSourceKind struct {
 	noun string
 	// dropped: top-level attributes AuthProxy doesn't hold (create-only values the resource keeps from configuration).
 	dropped []string
+	// reserved: a message when the slug names something that isn't an entity (a built-in), else "".
+	reserved func(slug string) string
 }
 
 // entityDataSourceKinds: every resource with an x-resources `read` operation (TestEveryReadableResourceHasADataSource).
 var entityDataSourceKinds = []entityDataSourceKind{
 	{newResource: newSiteResource, noun: "site", dropped: []string{"template_option", "initial_identity_providers"}},
 	{newResource: newServiceAccountResource, noun: "service account"},
-	{newResource: newIdentityProviderResource, noun: "identity provider"},
+	{newResource: newIdentityProviderResource, noun: "identity provider", reserved: func(slug string) string {
+		if builtInIdPs[slug] {
+			return fmt.Sprintf("%q is a built-in identity provider: it has no settings to read. Attach it to sites by slug "+
+				"with `authproxy_site_identity_provider`.", slug)
+		}
+		return ""
+	}},
 	{newResource: newAccessPolicyResource, noun: "access policy"},
 	{newResource: newRateLimitPolicyResource, noun: "rate-limit policy"},
-	{newResource: newMCPServerResource, noun: "MCP server"},
+	// spec_document: AuthProxy never returns an inline spec (the resource keeps the configured one).
+	{newResource: newMCPServerResource, noun: "MCP server", dropped: []string{"spec_document"}},
 	{newResource: newRegisteredClientResource, noun: "registered client"},
 }
 
@@ -104,6 +112,10 @@ func keptAttribute(name string, a rschema.Attribute, dropped []string) bool {
 func (d *entityDataSource) Schema(ctx context.Context, _ datasource.SchemaRequest, resp *datasource.SchemaResponse) {
 	rs, diags := d.resourceSchema(ctx)
 	resp.Diagnostics.Append(diags...)
+	if len(rs.Blocks) > 0 {
+		resp.Diagnostics.AddError("Data source schema", fmt.Sprintf("%s: the resource has blocks, which the data source can't convert", d.kind.noun))
+		return
+	}
 	attrs, err := dataSourceAttributes(rs.Attributes, d.kind.dropped)
 	if err != nil {
 		resp.Diagnostics.AddError("Data source schema", err.Error())
@@ -171,6 +183,10 @@ func dataSourceAttributes(in map[string]rschema.Attribute, dropped []string) (ma
 			if err != nil {
 				return nil, fmt.Errorf("%s.%w", name, err)
 			}
+			// A set element without some of its attributes could equal another one: refuse rather than merge them.
+			if len(nested) != len(a.NestedObject.Attributes) {
+				return nil, fmt.Errorf("%s: a set of objects can't drop attributes (elements could collide)", name)
+			}
 			out[name] = dschema.SetNestedAttribute{Computed: true, NestedObject: dschema.NestedAttributeObject{Attributes: nested}, MarkdownDescription: desc}
 		default:
 			return nil, fmt.Errorf("%s: no data-source conversion for %T", name, a)
@@ -179,13 +195,10 @@ func dataSourceAttributes(in map[string]rschema.Attribute, dropped []string) (ma
 	return out, nil
 }
 
-// newPrivateState: an empty private state for the resource calls. The framework's type is internal (it always hands
-// resources an initialized one), and resources write to it (`SetKey` on a nil one is an error), so it is made here
-// through the exported field's type.
-func newPrivateState(resp *resource.ImportStateResponse) {
-	f := reflect.ValueOf(resp).Elem().FieldByName("Private")
-	f.Set(reflect.New(f.Type().Elem()))
-}
+// newZero: a new zero value of a pointer's element type. The private state the resource calls need is of a type
+// internal to the framework (it always hands resources an initialized one, and `SetKey` on a nil one is an error):
+// type inference names it here, so a framework change fails to compile instead of failing at run time.
+func newZero[T any](_ *T) *T { return new(T) }
 
 func (d *entityDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
 	var org, slug types.String
@@ -201,6 +214,16 @@ func (d *entityDataSource) Read(ctx context.Context, req datasource.ReadRequest,
 	if orgSlug == "" {
 		resp.Diagnostics.AddAttributeError(path.Root("organization"), "No organization",
 			"Set `organization` on the data source or on the provider (or AUTHPROXY_ORGANIZATION).")
+		return
+	}
+	if d.kind.reserved != nil {
+		if msg := d.kind.reserved(slug.ValueString()); msg != "" {
+			resp.Diagnostics.AddAttributeError(path.Root("slug"), "Not a "+d.kind.noun+" entity", msg)
+			return
+		}
+	}
+	if err := refuseOperatorView(ctx, d.data.client, orgSlug); err != nil {
+		addError(&resp.Diagnostics, "Could not read the "+d.kind.noun, err)
 		return
 	}
 	state, found, diags := d.readResource(ctx, orgSlug, slug.ValueString())
@@ -251,7 +274,7 @@ func (d *entityDataSource) readResource(ctx context.Context, org, slug string) (
 		State:    tfsdk.State{Schema: rs, Raw: tftypes.NewValue(rs.Type().TerraformType(ctx), nil)},
 		Identity: identity,
 	}
-	newPrivateState(imp)
+	imp.Private = newZero(imp.Private)
 	importer.ImportState(ctx, resource.ImportStateRequest{ID: org + "/" + slug}, imp)
 	diags.Append(imp.Diagnostics...)
 	if diags.HasError() {

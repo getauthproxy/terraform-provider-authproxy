@@ -39,6 +39,8 @@ type fakeAPI struct {
 	// member: the caller is a member (lib/permissions.ts: sites:create and sites:edit, not sites:delete nor the
 	// owner/admin site switches).
 	member bool
+	// operatorView: the caller sees the organization only through the operator view (orgs_list role "operator").
+	operatorView bool
 }
 
 func newFakeAPI(org string) *fakeAPI {
@@ -54,9 +56,13 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if r.URL.Path == "/api/orgs" && r.Method == http.MethodGet {
 		// orgs_list: the caller's organizations (the fake's one; the harness acts as its owner).
+		role := "owner"
+		if f.operatorView {
+			role = "operator"
+		}
 		w.WriteHeader(200)
 		_ = json.NewEncoder(w).Encode(map[string]any{"organizations": []any{map[string]any{
-			"id": "org_fake", "name": "Acme", "slug": f.org, "role": "owner", "subscriptionTier": "free", "createdAt": "2026-12-01T00:00:00.000Z"}}})
+			"id": "org_fake", "name": "Acme", "slug": f.org, "role": role, "subscriptionTier": "free", "createdAt": "2026-12-01T00:00:00.000Z"}}})
 		return
 	}
 	if len(parts) == 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "workload-identity-presets" && r.Method == http.MethodGet {

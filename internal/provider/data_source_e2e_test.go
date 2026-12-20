@@ -284,3 +284,41 @@ func TestEndToEndDataSourceWorkloadIdentityPresets(t *testing.T) {
 		t.Fatalf("want the organization error (%d):\n%s", code, out)
 	}
 }
+
+// A built-in identity provider has no settings to read: a data-source message, not the import's.
+func TestEndToEndDataSourceBuiltInIdentityProvider(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	writeConfig(t, dir, "data \"authproxy_identity_provider\" \"g\" {\n  slug = \"google\"\n}\n")
+	code, out := h.tf(dir, "plan", "-input=false")
+	if code == 0 || !strings.Contains(flat(out), `"google" is a built-in identity provider: it has no settings to read`) || strings.Contains(flat(out), "nothing to import") {
+		t.Fatalf("want the built-in message (%d):\n%s", code, out)
+	}
+}
+
+// An organization seen only through the operator view (ADR-070) is never read into a state file: the organization and
+// every entity data source refuse it.
+func TestEndToEndDataSourceRefusesTheOperatorView(t *testing.T) {
+	h := newHarness(t)
+	h.skipInContract("the contract org's caller is its owner")
+	h.mustCall("POST", h.path("service-accounts"), map[string]any{"name": "Op", "slug": "tf-ds-op", "scopes": "mcp:use"})
+	h.api.mu.Lock()
+	h.api.operatorView = true
+	h.api.mu.Unlock()
+	for _, cfg := range []string{
+		"data \"authproxy_organization\" \"o\" {}\n",
+		"data \"authproxy_service_account\" \"s\" {\n  slug = \"tf-ds-op\"\n}\n",
+	} {
+		dir := t.TempDir()
+		writeConfig(t, dir, cfg)
+		code, out := h.tf(dir, "plan", "-input=false")
+		if code == 0 || !strings.Contains(flat(out), "is a customer organization you can only view in the dashboard (operator access)") {
+			t.Fatalf("want the operator refusal (%d):\n%s", code, out)
+		}
+	}
+	for _, r := range h.rec.requests {
+		if strings.Contains(r, "/service-accounts/tf-ds-op") {
+			t.Fatalf("the entity was read: %s", r)
+		}
+	}
+}

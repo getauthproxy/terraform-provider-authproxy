@@ -3,6 +3,7 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"regexp"
 	"sort"
 	"strings"
@@ -155,7 +156,7 @@ func TestDataSourcesDropTheKnownSecretsAndCreateOnlyValues(t *testing.T) {
 	ds := dataSourcesByType(t)
 	absent := map[string][]string{
 		"identity_provider": {"client_secret_wo", "client_secret_wo_version", "token_exchange.exchange_client_secret_wo", "token_exchange.exchange_client_secret_wo_version"},
-		"mcp_server":        {"token_wo", "token_wo_version"},
+		"mcp_server":        {"token_wo", "token_wo_version", "spec_document"},
 		"site":              {"template_option", "initial_identity_providers"},
 	}
 	for typ, paths := range absent {
@@ -311,3 +312,35 @@ func TestKeptAttribute(t *testing.T) {
 		t.Fatalf("block: %+v", b.Attributes)
 	}
 }
+
+// A set of objects whose element loses an attribute is refused (two elements could become equal); a resource with
+// blocks is refused (not silently shown without them).
+func TestDataSourceConversionRefusals(t *testing.T) {
+	_, err := dataSourceAttributes(map[string]rschema.Attribute{"items": rschema.SetNestedAttribute{Optional: true,
+		NestedObject: rschema.NestedAttributeObject{Attributes: map[string]rschema.Attribute{
+			"key": rschema.StringAttribute{Optional: true, WriteOnly: true}, "id": rschema.StringAttribute{Optional: true}}}}}, nil)
+	if err == nil || !strings.Contains(err.Error(), "set of objects") {
+		t.Fatalf("want the set refusal, got %v", err)
+	}
+	d := &entityDataSource{kind: entityDataSourceKind{newResource: func() resource.Resource { return blockResource{} }, noun: "thing"}}
+	resp := &datasource.SchemaResponse{}
+	d.Schema(context.Background(), datasource.SchemaRequest{}, resp)
+	if !resp.Diagnostics.HasError() || !strings.Contains(fmt.Sprint(resp.Diagnostics), "blocks") {
+		t.Fatalf("want the blocks refusal: %v", resp.Diagnostics)
+	}
+}
+
+// blockResource: a resource schema with a block.
+type blockResource struct{}
+
+func (blockResource) Metadata(_ context.Context, _ resource.MetadataRequest, r *resource.MetadataResponse) {
+	r.TypeName = "authproxy_thing"
+}
+func (blockResource) Schema(_ context.Context, _ resource.SchemaRequest, r *resource.SchemaResponse) {
+	r.Schema = rschema.Schema{Attributes: map[string]rschema.Attribute{"id": rschema.StringAttribute{Computed: true}},
+		Blocks: map[string]rschema.Block{"b": rschema.SingleNestedBlock{}}}
+}
+func (blockResource) Create(context.Context, resource.CreateRequest, *resource.CreateResponse) {}
+func (blockResource) Read(context.Context, resource.ReadRequest, *resource.ReadResponse)       {}
+func (blockResource) Update(context.Context, resource.UpdateRequest, *resource.UpdateResponse) {}
+func (blockResource) Delete(context.Context, resource.DeleteRequest, *resource.DeleteResponse) {}

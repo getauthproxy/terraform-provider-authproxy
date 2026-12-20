@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -67,7 +68,7 @@ func (d *organizationDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Reads one of the organizations the signed-in person is a member of. An organization this " +
-			"sign-in can't see is an error.",
+			"sign-in can't see is an error, and so is one it can only view as an AuthProxy operator (ADR-070).",
 		Attributes: map[string]schema.Attribute{
 			"slug": schema.StringAttribute{
 				Optional:            true,
@@ -99,16 +100,18 @@ func (d *organizationDataSource) Read(ctx context.Context, req datasource.ReadRe
 		resp.Diagnostics.AddError("No organization", "Set `slug` on the data source, or `organization` on the provider (or AUTHPROXY_ORGANIZATION).")
 		return
 	}
-	var out struct {
-		Organizations []orgSummary `json:"organizations"`
-	}
-	if err := d.data.client.Do(ctx, http.MethodGet, client.Path("api", "orgs"), nil, nil, &out); err != nil {
+	orgs, err := listOrgs(ctx, d.data.client)
+	if err != nil {
 		addError(&resp.Diagnostics, "Could not list your organizations", err)
 		return
 	}
-	for _, o := range out.Organizations {
+	for _, o := range orgs {
 		if o.Slug != slug {
 			continue
+		}
+		if o.Role == operatorRole {
+			resp.Diagnostics.AddError("Operator view", operatorViewMessage(slug))
+			return
 		}
 		m = organizationModel{
 			Slug: types.StringValue(o.Slug), ID: types.StringValue(o.Slug), OrganizationID: types.StringValue(o.ID),
@@ -125,4 +128,38 @@ func (d *organizationDataSource) Read(ctx context.Context, req datasource.ReadRe
 func orgNotVisible(org string) string {
 	return fmt.Sprintf("AuthProxy can't find the organization %q for this sign-in (wrong environment or profile, or "+
 		"you are no longer a member).", org)
+}
+
+// operatorRole: the role orgs_list shows for a customer organization an AuthProxy operator can view (ADR-070). That view
+// is a person's read-only dashboard view: Terraform must not copy a customer's configuration into a state file.
+const operatorRole = "operator"
+
+func operatorViewMessage(org string) string {
+	return fmt.Sprintf("The organization %q is a customer organization you can only view in the dashboard (operator "+
+		"access): Terraform doesn't read it.", org)
+}
+
+func listOrgs(ctx context.Context, c *client.Client) ([]orgSummary, error) {
+	var out struct {
+		Organizations []orgSummary `json:"organizations"`
+	}
+	if err := c.Do(ctx, http.MethodGet, client.Path("api", "orgs"), nil, nil, &out); err != nil {
+		return nil, err
+	}
+	return out.Organizations, nil
+}
+
+// refuseOperatorView: an error when the sign-in sees org only through the operator view. An organization missing from
+// the list is left to the read itself (its own "can't find the organization" error).
+func refuseOperatorView(ctx context.Context, c *client.Client, org string) error {
+	orgs, err := listOrgs(ctx, c)
+	if err != nil {
+		return fmt.Errorf("listing your organizations: %w", err)
+	}
+	for _, o := range orgs {
+		if o.Slug == org && o.Role == operatorRole {
+			return errors.New(operatorViewMessage(org))
+		}
+	}
+	return nil
 }

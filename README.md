@@ -388,12 +388,14 @@ output "redirect_uri" {
   `authproxy_rate_limit_policy`, `authproxy_mcp_server`, `authproxy_registered_client`: one by `slug` (and `organization`,
   the provider's when not set), with the attributes of the resource of the same name that AuthProxy holds. Never a secret:
   write-only arguments and their `_version` counters are not there, nor the site's create-only `template_option` and
-  `initial_identity_providers`.
+  `initial_identity_providers`, nor an MCP server's inline `spec_document` (AuthProxy doesn't return it). The built-in
+  identity providers (`google`, `github`, `microsoft`) have no settings to read.
 - `authproxy_organization`: one of your organizations by `slug` (the provider's when not set): `name`, your `role`, its
   `subscription_tier`.
 - `authproxy_workload_identity_presets`: the CI and cloud platforms a workload identity can name as a preset (ADR-060).
 - A slug that doesn't exist is an error naming the organization and the slug; an organization your sign-in can't see is
-  the same error as for resources. There are no list data sources.
+  the same error as for resources. A customer organization you can only view as an AuthProxy operator is refused: its
+  configuration never goes into a state file. There are no list data sources.
 
 ## Development
 
