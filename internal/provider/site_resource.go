@@ -88,6 +88,8 @@ type siteModel struct {
 	IDJag                    types.Bool   `tfsdk:"id_jag"`
 	AccessRequests           types.Bool   `tfsdk:"access_requests"`
 	IdentityAssertion        types.Object `tfsdk:"identity_assertion"`
+	PathRules                types.List   `tfsdk:"path_rules"`
+	PublicRequestsPerMinute  types.Int64  `tfsdk:"public_requests_per_minute"`
 	SiteID                   types.String `tfsdk:"site_id"`
 	Subdomain                types.String `tfsdk:"subdomain"`
 	URL                      types.String `tfsdk:"url"`
@@ -120,6 +122,8 @@ type siteView struct {
 	IdentityAssertionMethod string         `json:"identityAssertionMethod"`
 	IdentityAssertionConfig map[string]any `json:"identityAssertionConfig"`
 	Template                *string        `json:"template"`
+	PathRules               []pathRuleView `json:"pathRules"`
+	PublicRequestsPerMinute *float64       `json:"publicRequestsPerMinute"`
 	Tunnel                  *struct {
 		Active       bool    `json:"active"`
 		LocalURLHint *string `json:"localUrlHint"`
@@ -223,6 +227,10 @@ func (r *siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 						MarkdownDescription: "`ES256` or `RS256`; a change re-keys the site."},
 				},
 				MarkdownDescription: "The identity assertion to the backend. Not set: left to AuthProxy (`none`, or the template's)."},
+			"path_rules": pathRulesSchema(),
+			"public_requests_per_minute": schema.Int64Attribute{Optional: true, Computed: true,
+				Default: int64default.StaticInt64(defaultPublicRequestsPerMinute), Validators: []validator.Int64{int64Range{1, 10000}},
+				MarkdownDescription: "Per-IP limit on public paths, requests per minute (1-10000, default 120)."},
 			"site_id":   schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "AuthProxy's internal id."},
 			"subdomain": schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "The site's subdomain."},
 			"url":       schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "The site's address."},
@@ -280,7 +288,9 @@ func (r *siteResource) ValidateConfig(ctx context.Context, req resource.Validate
 	}
 	// The rules AuthProxy applies, checked here so a create rarely stops half-way (a refused write after the create
 	// deletes the new site).
-	if siteType, ok := configuredSiteType(c); ok {
+	siteType, typeKnown := configuredSiteType(c)
+	validatePathRules(c.PathRules, siteType, typeKnown, c.BackendURL, &resp.Diagnostics)
+	if typeKnown {
 		if known(c.BackendURL) && siteType == "web" && hasPath(c.BackendURL.ValueString()) {
 			resp.Diagnostics.AddAttributeError(path.Root("backend_url"), "A web site's backend is an origin",
 				"A web site's backend_url must be an origin, with no path (a path is for mcp and api sites).")
@@ -349,8 +359,16 @@ func configuredSiteType(c siteModel) (string, bool) {
 }
 
 func hasPath(raw string) bool {
+	p := urlPath(raw)
+	return p != "" && p != "/"
+}
+
+func urlPath(raw string) string {
 	u, err := url.Parse(raw)
-	return err == nil && u.Path != "" && u.Path != "/"
+	if err != nil {
+		return ""
+	}
+	return u.Path
 }
 
 func (r *siteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -507,6 +525,8 @@ func (m *siteModel) fromView(org string, v siteView) {
 	m.IDJag = types.BoolValue(v.IDJag)
 	m.AccessRequests = types.BoolValue(v.AccessRequests)
 	m.IdentityAssertion = assertionFromView(v)
+	m.PathRules = pathRulesValue(v.PathRules, m.PathRules)
+	m.PublicRequestsPerMinute = num(v.PublicRequestsPerMinute, defaultPublicRequestsPerMinute)
 	m.SiteID = types.StringValue(v.ID)
 	m.Subdomain = types.StringValue(v.Subdomain)
 	m.URL = str(v.URL)
@@ -588,6 +608,14 @@ func (r *siteResource) writes(plan, cur siteModel) []siteWrite {
 		add(http.MethodPatch, "tunnel", map[string]any{"localUrlHint": nullable(objString(plan.Tunnel, "local_url_hint"))})
 	case plan.Tunnel.IsNull() && known(plan.BackendURL) && (!cur.Tunnel.IsNull() || plan.BackendURL.ValueString() != cur.BackendURL.ValueString()):
 		add(http.MethodPatch, "backend", map[string]any{"backendUrl": plan.BackendURL.ValueString()})
+	}
+	if !plan.PathRules.IsUnknown() && (canonicalPathRules(pathRulesBody(plan.PathRules)) != canonicalPathRules(pathRulesBody(cur.PathRules)) ||
+		(known(plan.PublicRequestsPerMinute) && !plan.PublicRequestsPerMinute.Equal(cur.PublicRequestsPerMinute))) {
+		b := map[string]any{"rules": pathRulesBody(plan.PathRules)}
+		if known(plan.PublicRequestsPerMinute) {
+			b["publicRequestsPerMinute"] = plan.PublicRequestsPerMinute.ValueInt64()
+		}
+		add(http.MethodPatch, "path-rules", b)
 	}
 	if !plan.SessionDuration.Equal(cur.SessionDuration) || !plan.SessionRefresh.Equal(cur.SessionRefresh) ||
 		!plan.SessionMaxLifetime.Equal(cur.SessionMaxLifetime) || !plan.AttributeMaxAge.Equal(cur.AttributeMaxAge) {
@@ -671,10 +699,14 @@ func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, c
 	ws := r.writes(*plan, current)
 	if t := writeIndex(ws, "type"); t >= 0 {
 		// Turning the site off comes first; to web, the backend before the type (AuthProxy refuses web while the stored
-		// backend has a path); otherwise the type before the backend (a web site's backend can't have a path).
+		// backend has a path); otherwise the type before the backend (a web site's backend can't have a path). To mcp, the
+		// path rules before the type (AuthProxy refuses mcp while the site has some).
 		first := append([]siteWrite{}, ws[:t]...)
 		if b := writeIndex(ws, "backend"); b >= 0 && plan.SiteType.ValueString() == "web" {
 			first = append(first, ws[b])
+		}
+		if p := writeIndex(ws, "path-rules"); p >= 0 && plan.SiteType.ValueString() == "mcp" {
+			first = append(first, ws[p])
 		}
 		for _, w := range append(first, ws[t]) {
 			if err := run(w); err != nil {

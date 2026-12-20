@@ -257,8 +257,12 @@ resource "authproxy_site" "admin" {
   `authproxy_site_identity_provider` (it adopts the built-ins). After an import, the first apply records
   `initial_identity_providers` from the configuration (no call). The `<slug>-access` policy isn't managed here; AuthProxy
   deletes it with the site unless another site uses it.
-- Not yet here: backend authentication and Code Mode (they can depend on attachments, which depend on the site), path
-  rules and MCP tool rules: the dashboard or the CLI until their resources come. Read only: `backend_auth_method`,
+- `path_rules` (web and api sites): `public` paths need no sign-in, `restrict` paths need extra policies; the whole list,
+  compared in AuthProxy's normal form (a public path's trailing `/` and default `GET` are no diff). Going to `mcp`, they
+  are removed before the type. `public_requests_per_minute` (default 120) is the per-IP limit on public paths.
+- `tool_rules` on `authproxy_site_mcp_server` (mcp sites): written after the attach, the whole list; not set = none.
+- Not yet here: backend authentication and Code Mode (they can depend on attachments, which depend on the site): the
+  dashboard or the CLI until their resources come. Read only: `backend_auth_method`,
   `code_mode`; outputs `url`, `subdomain`, `site_id`.
 - Destroy deletes the site (confirmed with its name): its configuration, sessions and tokens go. Import by id
   (`<organization>/<slug>`) or identity.

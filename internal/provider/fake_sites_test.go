@@ -19,6 +19,7 @@ type fakeAttachedServer struct {
 	enabled         bool
 	filter          any // nil or {"mode","tools"}
 	scope           any // nil or a string
+	toolRules       any // nil or the view's list
 }
 
 type fakeSite struct {
@@ -49,7 +50,7 @@ func (s *fakeSite) view(servers map[string]*fakeMCPServer, old bool) map[string]
 		// `enabled` is the effective switch (the server's AND the attachment's), `attachmentEnabled` the attachment's.
 		on := a.enabled && (servers[a.slug] == nil || servers[a.slug].enabled)
 		attached = append(attached, map[string]any{"slug": a.slug, "name": a.slug, "namespace": a.namespace, "enabled": on,
-			"identityHeaders": false, "signedJwt": false, "toolRules": nil, "attachmentEnabled": a.enabled,
+			"identityHeaders": false, "signedJwt": false, "toolRules": a.toolRules, "attachmentEnabled": a.enabled,
 			"toolFilterOverride": a.filter, "requiredScopeOverride": a.scope})
 		if old {
 			m := attached[len(attached)-1].(map[string]any)
@@ -274,6 +275,54 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 				s.clients = append(s.clients, c)
 			}
 		}
+	case "mcp-servers/tool-rules":
+		// tool-rules.ts applyToolRulesUpdate: an mcp site, an attached server; the view fills the defaults.
+		if s.siteType != "mcp" {
+			refuse(400, "tool_rules_unsupported", "Tool rules are for mcp sites")
+			return
+		}
+		var current *fakeAttachedServer
+		for _, a := range s.servers {
+			if a.slug == str("mcpServer") {
+				current = a
+			}
+		}
+		if current == nil {
+			refuse(404, "not_found", fmt.Sprintf("MCP server %q is not attached to this site", str("mcpServer")))
+			return
+		}
+		rules := asList(body["toolRules"])
+		if len(rules) == 0 {
+			current.toolRules = nil
+		} else {
+			views := []any{}
+			for _, x := range rules {
+				r := x.(map[string]any)
+				list := func(k string, def []any) []any {
+					out := []any{}
+					for _, v := range asList(r[k]) {
+						out = append(out, strings.TrimSpace(v.(string)))
+					}
+					if len(out) == 0 {
+						return def
+					}
+					return out
+				}
+				policies := []any{}
+				for _, p := range asList(r["policies"]) {
+					if _, ok := f.policies[p.(string)]; !ok && !strings.HasSuffix(p.(string), "-access") {
+						refuse(400, "invalid_tool_rules", fmt.Sprintf("toolRules[0].policies[0]: Access policy %q not found", p))
+						return
+					}
+					policies = append(policies, map[string]any{"slug": p, "name": p})
+				}
+				views = append(views, map[string]any{"kinds": list("kinds", []any{"tool"}), "tools": list("tools", []any{}),
+					"except": list("except", []any{}), "uris": list("uris", []any{}), "policies": policies})
+			}
+			current.toolRules = views
+		}
+		reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews), "warnings": []any{}})
+		return
 	case "mcp-servers/attach":
 		slug := str("mcpServer")
 		if _, ok := f.servers[slug]; !ok {
@@ -418,7 +467,8 @@ func newFakeSettings() map[string]any {
 	return map[string]any{"backendUrl": nil, "template": nil, "tunnel": nil, "enabled": true, "sessionDuration": 86400.0,
 		"sessionRefresh": true, "sessionMaxLifetime": 604800.0, "attributeMaxAge": nil, "cimdEnabled": true, "dcrEnabled": true,
 		"cimdAllowedHosts": nil, "codeMode": "off", "mcpApps": false, "idJag": false, "accessRequests": false,
-		"backendAuthMethod": "shared_secret", "identityAssertionMethod": "none", "identityAssertionConfig": nil}
+		"backendAuthMethod": "shared_secret", "identityAssertionMethod": "none", "identityAssertionConfig": nil,
+		"pathRules": []any{}, "publicRequestsPerMinute": 120.0}
 }
 
 func fakeTunnelView(active bool, hint string) map[string]any {
@@ -428,6 +478,8 @@ func fakeTunnelView(active bool, hint string) map[string]any {
 	}
 	return map[string]any{"active": active, "status": "never_connected", "localUrlHint": h}
 }
+
+func asList(v any) []any { l, _ := v.([]any); return l }
 
 func fakeHasPath(u string) bool {
 	parsed, err := url.Parse(u)
@@ -455,6 +507,10 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 		// stays as stored).
 		if u, _ := set["backendUrl"].(string); t == "web" && fakeHasPath(u) {
 			refuse(400, "invalid", "A web site's backend URL must not include a path. Change the backend URL to an origin first.")
+			return true
+		}
+		if rules, _ := set["pathRules"].([]any); t == "mcp" && len(rules) > 0 {
+			refuse(400, "path_rules_unsupported", "This site has path rules, which mcp sites do not use. Remove them on the Access tab first.")
 			return true
 		}
 		if t != "mcp" {
@@ -515,6 +571,53 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 		set["identityAssertionConfig"] = nil
 		if c, ok := body["config"].(map[string]any); ok && body["method"] == "signed_jwt" && len(c) > 0 {
 			set["identityAssertionConfig"] = c
+		}
+	case "path-rules":
+		// path-rules.ts applyPathRulesUpdate + access-rules normalizePathRulesInput (the view: policies as slug + name).
+		rules, _ := body["rules"].([]any)
+		if len(rules) > 0 && s.siteType == "mcp" {
+			refuse(400, "path_rules_unsupported", "Path rules are for web and api sites.")
+			return true
+		}
+		views := []any{}
+		for i, x := range rules {
+			r := x.(map[string]any)
+			p := strings.TrimSpace(r["path"].(string))
+			if r["action"] == "public" && len(p) > 1 && strings.HasSuffix(p, "/") && p != "=/" {
+				p = strings.TrimSuffix(p, "/")
+			}
+			var methods any
+			if ms, ok := r["methods"].([]any); ok {
+				up := []any{}
+				for _, m := range ms {
+					up = append(up, strings.ToUpper(m.(string)))
+				}
+				methods = up
+			} else if r["action"] == "public" {
+				methods = []any{"GET"}
+			}
+			policies := []any{}
+			for _, x := range asList(r["policies"]) {
+				slug := x.(string)
+				if _, ok := f.policies[slug]; !ok && !strings.HasSuffix(slug, "-access") {
+					refuse(404, "not_found", fmt.Sprintf("Access policy %q not found", slug))
+					return true
+				}
+				policies = append(policies, map[string]any{"slug": slug, "name": slug})
+			}
+			if r["action"] == "restrict" && len(policies) == 0 {
+				refuse(400, "invalid_path_rules", fmt.Sprintf("rules[%d].policies: A restrict rule needs at least one access policy", i))
+				return true
+			}
+			views = append(views, map[string]any{"path": p, "action": r["action"], "methods": methods, "policies": policies,
+				"ip": r["ip"], "country": r["country"]})
+		}
+		set["pathRules"] = views
+		if v, ok := body["publicRequestsPerMinute"]; ok {
+			if v == nil {
+				v = 120.0
+			}
+			set["publicRequestsPerMinute"] = v
 		}
 	case "access-requests":
 		if f.member {

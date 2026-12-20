@@ -116,6 +116,7 @@ type attachmentState struct {
 	enabled       bool
 	filter        *toolFilterView
 	requiredScope *string
+	toolRules     []toolRuleView
 }
 
 type toolFilterView struct {
@@ -138,6 +139,7 @@ type siteAttachmentsView struct {
 		AttachmentEnabled     *bool           `json:"attachmentEnabled"`
 		ToolFilterOverride    *toolFilterView `json:"toolFilterOverride"`
 		RequiredScopeOverride *string         `json:"requiredScopeOverride"`
+		ToolRules             []toolRuleView  `json:"toolRules"`
 	} `json:"mcpServers"`
 	RegisteredClients []siteRef `json:"registeredClients"`
 	RateLimits        struct {
@@ -181,7 +183,8 @@ func (k attachmentKind) find(v siteAttachmentsView, key string) attachmentState 
 					return attachmentState{found: true, tooOld: true}
 				}
 				return attachmentState{found: true, namespace: e.Namespace,
-					enabled: *e.AttachmentEnabled, filter: e.ToolFilterOverride, requiredScope: e.RequiredScopeOverride}
+					enabled: *e.AttachmentEnabled, filter: e.ToolFilterOverride, requiredScope: e.RequiredScopeOverride,
+					toolRules: e.ToolRules}
 			}
 		}
 	case "site_rate_limit_policy":
@@ -241,6 +244,7 @@ func (r *siteAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequ
 					Validators:          []validator.List{eachString{rule: stringRule{desc: "a tool name", check: toolNameProblem}, max: 500, unique: true}},
 					MarkdownDescription: "Bare tool names (without the namespace; an OpenAPI API's are its operationIds), 500 at most."},
 			}}
+		attrs["tool_rules"] = toolRulesSchema()
 		attrs["required_scope_override"] = schema.StringAttribute{Optional: true, Validators: []validator.String{trimmedText(0, 128)},
 			MarkdownDescription: "The OAuth scope this site requires for the server's tools, in place of the server's; `\"\"` = none " +
 				"on this site. Not set: the server's own applies."}
@@ -329,6 +333,7 @@ type attachmentValues struct {
 	enabled        types.Bool
 	filter         types.Object
 	requiredScope  types.String
+	toolRules      types.List
 }
 
 type getter interface {
@@ -353,6 +358,7 @@ func (r *siteAttachmentResource) values(ctx context.Context, src getter) (attach
 		diags.Append(src.GetAttribute(ctx, path.Root("enabled"), &v.enabled)...)
 		diags.Append(src.GetAttribute(ctx, path.Root("tool_filter_override"), &v.filter)...)
 		diags.Append(src.GetAttribute(ctx, path.Root("required_scope_override"), &v.requiredScope)...)
+		diags.Append(src.GetAttribute(ctx, path.Root("tool_rules"), &v.toolRules)...)
 	}
 	return v, diags
 }
@@ -408,6 +414,9 @@ func (r *siteAttachmentResource) setFromSite(ctx context.Context, st *tfsdk.Stat
 			scope = types.StringValue(*s.requiredScope)
 		}
 		diags.Append(st.SetAttribute(ctx, path.Root("required_scope_override"), scope)...)
+		var prior types.List
+		diags.Append(st.GetAttribute(ctx, path.Root("tool_rules"), &prior)...)
+		diags.Append(st.SetAttribute(ctx, path.Root("tool_rules"), toolRulesValue(s.toolRules, prior))...)
 	}
 	return diags
 }
@@ -456,6 +465,41 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 	if found.tooOld {
 		diags.AddError("Could not "+what+" the attachment", errTooOld)
 		return
+	}
+	if r.kind.mcp && !v.toolRules.IsUnknown() && canonicalToolRules(toolRulesBody(v.toolRules)) != canonicalToolRules(toolRulesFromView(found.toolRules)) {
+		// The tool rules: their own write, keyed by the attachment (attach doesn't take them).
+		var res struct {
+			Site     siteAttachmentsView `json:"site"`
+			Warnings []struct {
+				Path    string `json:"path"`
+				Message string `json:"message"`
+			} `json:"warnings"`
+		}
+		body := map[string]any{"mcpServer": v.key, "toolRules": toolRulesBody(v.toolRules)}
+		if err := r.data.client.Do(ctx, http.MethodPatch, r.action(v.org, v.site, "tool-rules"), nil, body, &res); err != nil {
+			if what == "create" {
+				// Not kept half-done: a tainted attachment would be detached and attached again, refused again, every apply.
+				detErr := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "detach"), nil, map[string]any{r.kind.keyInput: v.key}, nil)
+				if detErr != nil && !client.IsNotFound(detErr) {
+					addError(diags, "Attached the MCP server, but its tool rules were refused; detaching it failed too: detach "+
+						v.key+" from "+v.org+"/"+v.site+" in the dashboard, or import it", err)
+					return
+				}
+				addError(diags, "Could not set the tool rules (the MCP server was attached, then detached)", err)
+				return
+			}
+			addError(diags, "Could not update the tool rules", err)
+			st.Raw = plan.Raw.Copy()
+			found.toolRules = r.kind.find(out.Site, v.key).toolRules
+			diags.Append(st.SetAttribute(ctx, path.Root("id"), v.org+"/"+v.site+"/"+v.key)...)
+			diags.Append(st.SetAttribute(ctx, path.Root("tool_rules"), types.ListNull(toolRuleObjectType))...)
+			diags.Append(r.setFromSite(ctx, st, found)...)
+			return
+		}
+		for _, w := range res.Warnings {
+			diags.AddAttributeWarning(path.Root("tool_rules"), "Tool rules: "+w.Path, w.Message)
+		}
+		found = r.kind.find(res.Site, v.key)
 	}
 	// The plan's values, then what AuthProxy assigned (the namespace) or normalised.
 	st.Raw = plan.Raw.Copy()
