@@ -366,6 +366,35 @@ resource "authproxy_site_identity_provider" "github" {
 - AuthProxy's own site rules apply at apply time: service accounts, registered clients and rate limits on MCP / API sites,
   MCP servers on MCP sites, tool limits on a federated MCP site with that namespace.
 
+## Data sources
+
+Read what already exists, for example a site or an identity provider made in the dashboard or by another Terraform root:
+
+```hcl
+data "authproxy_identity_provider" "okta" {
+  slug = "okta"
+}
+
+data "authproxy_site" "admin" {
+  slug = "admin"
+}
+
+output "redirect_uri" {
+  value = data.authproxy_identity_provider.okta.redirect_uri
+}
+```
+
+- `authproxy_site`, `authproxy_service_account`, `authproxy_identity_provider`, `authproxy_access_policy`,
+  `authproxy_rate_limit_policy`, `authproxy_mcp_server`, `authproxy_registered_client`: one by `slug` (and `organization`,
+  the provider's when not set), with the attributes of the resource of the same name that AuthProxy holds. Never a secret:
+  write-only arguments and their `_version` counters are not there, nor the site's create-only `template_option` and
+  `initial_identity_providers`.
+- `authproxy_organization`: one of your organizations by `slug` (the provider's when not set): `name`, your `role`, its
+  `subscription_tier`.
+- `authproxy_workload_identity_presets`: the CI and cloud platforms a workload identity can name as a preset (ADR-060).
+- A slug that doesn't exist is an error naming the organization and the slug; an organization your sign-in can't see is
+  the same error as for resources. There are no list data sources.
+
 ## Development
 
 Go (the version in `go.mod`; `GOTOOLCHAIN=auto` fetches it). `make test` runs the unit tests and the end-to-end

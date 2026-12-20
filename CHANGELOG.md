@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Data sources: `authproxy_site` and one per entity (`authproxy_service_account`, `_identity_provider`,
+  `_access_policy`, `_rate_limit_policy`, `_mcp_server`, `_registered_client`), read by slug through the resource's own
+  read (never a secret: write-only arguments, their versions and create-only values are left out); `authproxy_organization`
+  and `authproxy_workload_identity_presets`. A missing slug is an error naming the organization.
 - `authproxy_site`: backend URL, template or AuthProxy Tunnel; type, sessions, client registration, identity
   assertion, MCP Apps, ID-JAG, access requests, enabled; only the changed settings written, the type first; a rename is a
   plan error; import by id or identity; path rules (and tool rules on `authproxy_site_mcp_server`).
