@@ -124,13 +124,18 @@ func (p *authproxyProvider) Configure(ctx context.Context, req provider.Configur
 		Run:         p.runner,
 	}
 	// Ask the CLI now, so a missing sign-in fails `terraform plan` with what to do, not a later step.
-	if _, err := source.Token(ctx); err != nil {
+	tok, err := source.Token(ctx)
+	if err != nil {
 		addError(&resp.Diagnostics, "Could not sign in to AuthProxy", err)
 		return
 	}
 	data := &providerData{
 		client:       client.New(source, fmt.Sprintf("terraform-provider-authproxy/%s terraform/%s", p.version, req.TerraformVersion)),
 		organization: org,
+	}
+	if err := checkOperations(ctx, data.client, tok.APIBase); err != nil {
+		addError(&resp.Diagnostics, "AuthProxy doesn't match this provider version", err)
+		return
 	}
 	resp.ResourceData = data
 	resp.DataSourceData = data
