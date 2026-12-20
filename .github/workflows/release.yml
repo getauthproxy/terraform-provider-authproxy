@@ -1,0 +1,93 @@
+# The signed release for the Terraform Registry, on a v* tag (pushed by a maintainer or authproxy-bot; a tag pushed with
+# a workflow's GITHUB_TOKEN would not start this). GoReleaser (.goreleaser.yml) builds the eight platforms, writes
+# SHA256SUMS with the registry manifest and signs it; scripts/check-release-artifacts.sh checks everything (signature
+# against the pinned key, toolchain, version, an install by terraform); scripts/upload-release.sh then creates a DRAFT
+# GitHub release from exactly those files. A person reads it, pastes the CHANGELOG section and publishes it.
+#
+# Set up once (CONTRIBUTING.md, Releases): the `release` environment (deployment rule: tags v*; a required reviewer),
+# holding the secrets GPG_PRIVATE_KEY (ASCII-armored private key) and PASSPHRASE, and none at repository level; the
+# repository variable RELEASE_KEY_FINGERPRINT (the key's fingerprint, also on the registry's getauthproxy namespace);
+# a tag ruleset on v*. The required reviewer is what stops a v* tag on a commit that shouldn't ship.
+#
+# No third-party action: GoReleaser comes through Go's module proxy and checksum database at the version pinned in the
+# Makefile, Terraform from scripts/install-terraform.sh (SHA-256 pinned), and the key is imported with gpg. Only
+# actions/checkout, pinned by commit as in ci.yml.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# One release at a time; never cancel one half-way.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  GOTOOLCHAIN: auto
+
+jobs:
+  goreleaser:
+    name: build, sign, check and draft the release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: release
+    permissions:
+      contents: write # create the draft release and upload its assets
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # GoReleaser reads the tag and the commit time; the main check needs the history
+          persist-credentials: false
+
+      - name: The tag is a version on main
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          if ! printf '%s' "$TAG" | grep -Eq "^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-$id(\.$id)*)?\$"; then
+            echo "::error::$TAG is not a version tag (vMAJOR.MINOR.PATCH[-pre-release])"; exit 1
+          fi
+          git fetch --no-tags origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG ($GITHUB_SHA) is not on main"; exit 1
+          fi
+
+      - name: Import the signing key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          PASSPHRASE: ${{ secrets.PASSPHRASE }}
+          RELEASE_KEY_FINGERPRINT: ${{ vars.RELEASE_KEY_FINGERPRINT }}
+        run: |
+          if [ -z "$GPG_PRIVATE_KEY" ] || [ -z "$PASSPHRASE" ]; then
+            echo "::error::the release environment's GPG_PRIVATE_KEY and PASSPHRASE secrets are not set"; exit 1
+          fi
+          want="$(printf '%s' "$RELEASE_KEY_FINGERPRINT" | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
+          if [ -z "$want" ]; then echo "::error::the repository variable RELEASE_KEY_FINGERPRINT is not set"; exit 1; fi
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --quiet --import
+          count="$(gpg --list-secret-keys --with-colons | grep -c '^sec:' || true)"
+          if [ "$count" != 1 ]; then echo "::error::want exactly one secret key, found $count"; exit 1; fi
+          algo="$(gpg --list-secret-keys --with-colons | awk -F: '$1 == "sec" {print $4; exit}')"
+          if [ "$algo" != 1 ]; then echo "::error::the signing key must be RSA (algorithm 1), not $algo"; exit 1; fi
+          fpr="$(gpg --list-secret-keys --with-colons | awk -F: '/^fpr:/ {print $10; exit}')"
+          if [ "$fpr" != "$want" ]; then
+            echo "::error::the GPG_PRIVATE_KEY secret is key $fpr, not RELEASE_KEY_FINGERPRINT $want"; exit 1
+          fi
+          echo "GPG_FINGERPRINT=$fpr" >> "$GITHUB_ENV"
+          echo "signing with key $fpr"
+
+      - name: Terraform (the install check)
+        run: |
+          scripts/install-terraform.sh "$RUNNER_TEMP/terraform"
+          echo "$RUNNER_TEMP/terraform" >> "$GITHUB_PATH"
+
+      - name: Build, sign, check, draft
+        env:
+          # The tag that started this run: with an rc and a final tag on one commit, GoReleaser would pick either.
+          GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+          GH_TOKEN: ${{ github.token }}
+          PASSPHRASE: ${{ secrets.PASSPHRASE }}
+          RELEASE_KEY_FINGERPRINT: ${{ vars.RELEASE_KEY_FINGERPRINT }}
+        run: make release

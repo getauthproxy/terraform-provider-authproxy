@@ -1,0 +1,72 @@
+# Release build for the Terraform Registry (https://developer.hashicorp.com/terraform/registry/providers/publishing).
+# The registry reads a GitHub release with, for version X.Y.Z:
+#   terraform-provider-authproxy_X.Y.Z_<os>_<arch>.zip      one per platform, the binary terraform-provider-authproxy_vX.Y.Z
+#   terraform-provider-authproxy_X.Y.Z_manifest.json         terraform-registry-manifest.json (plugin protocol 6.0)
+#   terraform-provider-authproxy_X.Y.Z_SHA256SUMS            the zips' and the manifest's SHA-256
+#   terraform-provider-authproxy_X.Y.Z_SHA256SUMS.sig        a detached GPG signature of SHA256SUMS (binary, not armored)
+# GoReleaser builds, checksums and signs only (`--skip=publish`): scripts/check-release-artifacts.sh checks dist/, then
+# scripts/upload-release.sh creates the draft GitHub release from exactly what was checked. Run by
+# .github/workflows/release.yml on a v* tag (make release). Locally, without signing: make release-snapshot
+version: 2
+
+project_name: terraform-provider-authproxy
+
+builds:
+  - env:
+      - CGO_ENABLED=0
+      # go.mod's `toolchain` (the Makefile passes it): GoReleaser itself needs a newer Go, and without this its toolchain
+      # would build the provider too.
+      - GOTOOLCHAIN={{ .Env.RELEASE_GOTOOLCHAIN }}
+    # Reproducible: the file times are the commit's.
+    mod_timestamp: "{{ .CommitTimestamp }}"
+    flags:
+      - -trimpath
+    # main.version is what the provider reports (main.go).
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos: [darwin, linux, windows, freebsd]
+    goarch: [amd64, arm64]
+    binary: "{{ .ProjectName }}_v{{ .Version }}"
+
+archives:
+  - formats: [zip]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    # The binary only: the registry installs what is in the zip.
+    files:
+      - none*
+
+checksum:
+  name_template: "{{ .ProjectName }}_{{ .Version }}_SHA256SUMS"
+  algorithm: sha256
+  extra_files:
+    - glob: terraform-registry-manifest.json
+      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
+
+signs:
+  # The key the workflow imported (GPG_FINGERPRINT); the passphrase comes on stdin, never on the command line.
+  - artifacts: checksum
+    stdin: "{{ .Env.PASSPHRASE }}"
+    args:
+      - --batch
+      - --pinentry-mode
+      - loopback
+      - --passphrase-fd
+      - "0"
+      - --local-user
+      - "{{ .Env.GPG_FINGERPRINT }}"
+      - --output
+      - ${signature}
+      - --detach-sign
+      - ${artifact}
+
+# Publishing is scripts/upload-release.sh, after the checks (a draft, never a published release).
+release:
+  disable: true
+
+# `--snapshot` (CI's dry run): a semver pre-release Terraform can install from a mirror, e.g. 0.1.1-snapshot.7412a82.
+snapshot:
+  version_template: "{{ incpatch .Version }}-snapshot.{{ .ShortCommit }}"
+
+# The notes come from CHANGELOG.md, pasted when the draft is published.
+changelog:
+  disable: true

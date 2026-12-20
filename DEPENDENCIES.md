@@ -32,6 +32,7 @@ the regex manager in `renovate.json`.
 |---|---|---|---|
 | `golang.org/x/vuln/cmd/govulncheck` | v1.1.4 | CI | Known vulnerabilities in the code paths the provider reaches. |
 | `github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs` | v0.25.0 | `make docs`, `make docs-check` (CI) | Generates `docs/`, the Terraform Registry's pages, from the schemas, `templates/` and `examples/`: HashiCorp's own generator, which the registry's layout follows. |
+| `github.com/goreleaser/goreleaser/v2` | v2.20.4 | `make release-snapshot` (CI), `make release` (`release.yml`) | The release build, checksums and signing the Terraform Registry expects; run this way rather than as a third-party GitHub Action. |
 
 Toolchain: `go` and `toolchain` in `go.mod`. CI uses `GOTOOLCHAIN=auto`, which fetches that exact toolchain.
 Terraform for the end-to-end tests: `scripts/install-terraform.sh` (version and SHA-256 pinned).
