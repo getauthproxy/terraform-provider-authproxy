@@ -83,14 +83,22 @@ darwin, linux, windows and freebsd on amd64 and arm64 (CGO off, `-trimpath`, go.
 protocol 6.0), and signs it with a detached binary GPG signature: what the Terraform Registry reads from a GitHub
 release. `scripts/check-release-artifacts.sh` checks all of it (names, contents, checksums, toolchain, `-version`, an
 install by `terraform init` from a mirror, and for a release the signature against the pinned key), and only then
-`scripts/upload-release.sh` uploads exactly those files as a draft release.
+`scripts/upload-release.sh` uploads exactly those files to a draft release, checks what GitHub stored (names, sizes,
+SHA-256 digests) and publishes it with the CHANGELOG section as its notes. The draft keeps the release invisible, and
+the Terraform Registry (which reads published releases) away, until every asset is there and checked.
 
 ```sh
 make release-check      # goreleaser check
 make release-snapshot   # the release build without signing or publishing, then the checks
 ```
 
-CI runs both on every pull request.
+CI runs both on every pull request, with the Go tests of `tools/release` (the CHANGELOG reader and writer) and
+`make test-release-scripts` (the release PR, tag and upload scripts against a throwaway repository and a fake `gh`).
+
+### The changelog
+
+Every user-facing change adds its entry under `## [Unreleased]` in `CHANGELOG.md`, in the same pull request. That
+section is what releases: while it is empty, no release PR is opened (CI, docs or test changes alone don't release).
 
 ### Set up once (repository admin)
 
@@ -103,23 +111,47 @@ CI runs both on every pull request.
    reviewer is what stops a `v*` tag on a commit that shouldn't ship.
 3. The repository **variable** (not a secret) `RELEASE_KEY_FINGERPRINT`: the key's full fingerprint. The workflow
    refuses a `GPG_PRIVATE_KEY` that isn't that key, and verifies the signature in a keyring holding only its public key.
-4. A **tag ruleset** on `v*`: creation restricted to maintainers (and `authproxy-bot`), no update, no deletion.
-5. On `registry.terraform.io`: sign in with GitHub, add the public key (the same fingerprint) to the `getauthproxy`
+4. A **tag ruleset** on `v*`: creation restricted to maintainers and `authproxy-bot`, no update, no deletion.
+5. **`authproxy-bot`**, the organization's GitHub App (as for the CLI and the connector): installed on this
+   repository with Contents and Pull requests read and write, its id in the organization variable `RELEASE_APP_ID` and
+   its private key in the organization secret `RELEASE_APP_KEY`, both available to this repository. Without them the
+   Release PR workflow fails, naming them.
+6. On `registry.terraform.io`: sign in with GitHub, add the public key (the same fingerprint) to the `getauthproxy`
    namespace, publish the provider from this repository.
 
 ### Each release
 
-1. The release PR has updated `CHANGELOG.md`; it is merged to `main`.
-2. Before tagging (AuthProxy ADR-067 §16): AuthProxy's contract run is green at the tag's commit, and production
-   serves every operation in `internal/provider/required-operations.json` (otherwise the configure-time check stops
-   every plan).
-3. A maintainer (or `authproxy-bot`) pushes a `vX.Y.Z` tag (or `vX.Y.Z-rc.N`) on that commit of `main`. The release
-   workflow waits for the `release` environment's reviewer, checks the tag, imports and checks the key, builds, signs,
-   checks, and creates a **draft** GitHub release (marked pre-release for a `-` version).
-4. A maintainer pastes the CHANGELOG section into the draft and publishes it; the Terraform Registry picks up
-   published releases. Whether the registry lists a GitHub pre-release is to be checked on its publishing page before
-   the first `-rc` tag (not verified here).
+One person acts once: the `release` environment's reviewer, who approves the run that uses the signing key.
 
-A failed run leaves no release, or (if the upload itself failed) a draft: re-running the workflow for the same tag
-replaces a draft; a **published** release for the tag is never touched (the run fails). To start over, delete the draft
-in the GitHub UI and re-run the job.
+1. **The release PR.** On every push to `main` whose `CHANGELOG.md` has entries under `## [Unreleased]`, the Release
+   PR workflow (`.github/workflows/release-pr.yml`) opens or updates the pull request `chore: release X.Y.Z` from the
+   branch `release/next`: `main` plus one commit by `authproxy-bot` that moves those entries under
+   `## [X.Y.Z] - <today>` and updates the compare links. X.Y.Z follows the Conventional Commit titles since the last
+   tag, as release-plz does for the CLI: a `feat` bumps the minor version, a breaking change (`!`) the major from 1.0.0
+   and the minor below it, anything else the patch. For another version, run the workflow by hand (Actions → Release
+   PR → Run workflow) with it. The branch is rebuilt from `main` on every push: change the notes on `main`, never on
+   the branch. Its CI runs as on any pull request.
+2. **Before merging** (AuthProxy ADR-067 §16): AuthProxy's contract run is green at the PR's commit, and production
+   serves every operation in `internal/provider/required-operations.json` (otherwise the configure-time check stops
+   every plan). The orchestrator merges it.
+3. **The tag.** The push that merges it makes the workflow's `tag` job check that the commit is the release PR's merge
+   and adds exactly the section for X.Y.Z, then create the tag `vX.Y.Z` on it as `authproxy-bot` (a tag created with
+   a workflow's `GITHUB_TOKEN` would start no workflow).
+4. **The release.** The tag starts the release workflow, which waits for the `release` environment's reviewer.
+   Approved, it checks the tag (a version on `main`) and that `CHANGELOG.md` has its section, imports and checks the
+   key, builds, signs, checks everything, uploads to a draft, checks the draft, and publishes it as the latest
+   release with the section as its notes. The Terraform Registry picks up the published release.
+
+A **pre-release** (`vX.Y.Z-rc.N`) is a tag a maintainer pushes by hand on a commit of `main`; it is published as a
+pre-release with a pointer to the Unreleased entries (or its own section, if `CHANGELOG.md` has one). Whether the
+registry lists a GitHub pre-release is to be checked on its publishing page before the first `-rc` tag (not verified
+here).
+
+If something fails:
+
+- the release PR is not opened: the workflow's log says why (nothing under Unreleased, the previous release not tagged
+  yet, a bad version, or the bot's variable and secret missing);
+- no tag after the merge: re-run the failed `tag` job (it tags the same commit; a tag already there on it is fine);
+- the release run fails: it leaves no release, or a draft (an upload or a check of the draft failed). Re-running it
+  for the same tag replaces a draft; a **published** release for the tag is never touched (the run fails). To start
+  over, delete the draft in the GitHub UI and re-run the job.

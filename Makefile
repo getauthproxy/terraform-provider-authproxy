@@ -1,6 +1,6 @@
 # terraform-provider-authproxy: build and test helpers.
 
-.PHONY: build test test-unit fmt fmt-check vet tidy-check check install-dev docs docs-check release-check release-snapshot release
+.PHONY: build test test-unit fmt fmt-check vet tidy-check check install-dev docs docs-check test-release-scripts release-check release-snapshot release
 
 # Tools run at a pinned version through Go's module proxy and checksum database: not module dependencies (nothing of
 # them is in the provider's build) and, for GoReleaser, not a third-party GitHub Action. release.yml and CI use these.
@@ -52,6 +52,10 @@ docs-check: docs
 ## What CI runs (except govulncheck, the docs check and the cross builds).
 check: fmt-check vet tidy-check test
 
+## The release PR, tag and upload scripts against a throwaway repository and a fake gh (needs jq, python3).
+test-release-scripts:
+	scripts/test-release-scripts.sh
+
 ## Validate .goreleaser.yml.
 release-check:
 	$(GORELEASER) check
@@ -61,8 +65,8 @@ release-snapshot:
 	$(GORELEASER) release --snapshot --clean --skip=sign,publish
 	scripts/check-release-artifacts.sh dist
 
-## The signed release: build and sign, check everything (signature, toolchain, install), then upload exactly that as a
-## draft GitHub release. Only from .github/workflows/release.yml on a v* tag.
+## The signed release: build and sign, check everything (signature, toolchain, install), then upload exactly that to a
+## draft GitHub release, check it and publish it. Only from .github/workflows/release.yml on a v* tag.
 release:
 	@test "$${GITHUB_ACTIONS:-}" = true || (echo "make release runs only in the release workflow (push a v* tag)"; exit 1)
 	$(GORELEASER) release --clean --skip=publish
