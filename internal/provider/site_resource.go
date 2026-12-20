@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -31,7 +32,7 @@ import (
 // MCP Apps / ID-JAG off when it leaves mcp / web; to web, after the backend, which must then be an origin), the backend or
 // the tunnel, session, client registration, identity assertion, the three switches, and `enabled` last when it turns the
 // site on. A write refused right after the create deletes the new site (nothing is kept in state). Not here: backend authentication and Code Mode (they can depend on attachments, which
-// depend on the site: their own resources, ADR-067 §16) and tool rules (on
+// depend on the site: authproxy_site_backend_auth and authproxy_site_code_mode, ADR-067 §16) and tool rules (on
 // authproxy_site_mcp_server); attachments are their own resources.
 
 var (
@@ -121,6 +122,7 @@ type siteView struct {
 	IDJag                   bool           `json:"idJag"`
 	AccessRequests          bool           `json:"accessRequests"`
 	BackendAuthMethod       string         `json:"backendAuthMethod"`
+	BackendAuthConfig       map[string]any `json:"backendAuthConfig"`
 	IdentityAssertionMethod string         `json:"identityAssertionMethod"`
 	IdentityAssertionConfig map[string]any `json:"identityAssertionConfig"`
 	Template                *string        `json:"template"`
@@ -768,6 +770,11 @@ func writeIndex(ws []siteWrite, segment string) int {
 func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, cur siteView) (siteView, error) {
 	run := func(w siteWrite) error {
 		if err := r.data.client.Do(ctx, w.method, r.path(org, cur.Slug, w.segment), nil, w.body, nil); err != nil {
+			var apiErr *client.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == "public_path_token_exchange" {
+				return fmt.Errorf("%s: %w. In Terraform: switch authproxy_site_backend_auth off token_exchange in an earlier "+
+					"apply, then add the public path rules", w.segment, err)
+			}
 			return fmt.Errorf("%s: %w", w.segment, err)
 		}
 		return nil

@@ -137,7 +137,8 @@ func (p *authproxyProvider) Configure(ctx context.Context, req provider.Configur
 }
 
 func (p *authproxyProvider) Resources(context.Context) []func() resource.Resource {
-	return append([]func() resource.Resource{newServiceAccountResource, newIdentityProviderResource, newAccessPolicyResource, newRateLimitPolicyResource, newMCPServerResource, newRegisteredClientResource, newSiteResource}, attachmentResources()...)
+	return append([]func() resource.Resource{newServiceAccountResource, newIdentityProviderResource, newAccessPolicyResource, newRateLimitPolicyResource, newMCPServerResource, newRegisteredClientResource, newSiteResource,
+		newSiteBackendAuthResource, newSiteCodeModeResource}, attachmentResources()...)
 }
 
 func (p *authproxyProvider) DataSources(context.Context) []func() datasource.DataSource {

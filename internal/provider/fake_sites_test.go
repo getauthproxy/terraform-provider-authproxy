@@ -230,6 +230,12 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 				refuse(422, "last_identity_provider", "A web site needs at least one identity provider; attach another one first")
 				return
 			}
+			// identity-providers.ts: the site's backend exchanging users' tokens from it keeps it attached.
+			if c, _ := s.settings["backendAuthConfig"].(map[string]any); s.settings["backendAuthMethod"] == "token_exchange" &&
+				c["identityProvider"] == idp && c["subject"] == "idp_token" {
+				refuse(409, "in_use", "The site's backend exchanges users' tokens from this identity provider. Change their authentication first")
+				return
+			}
 			s.idps = without(s.idps, idp)
 		}
 	case "access-policies/attach", "access-policies/detach":
@@ -476,7 +482,7 @@ func newFakeSettings() map[string]any {
 	return map[string]any{"backendUrl": nil, "template": nil, "tunnel": nil, "enabled": true, "sessionDuration": 86400.0,
 		"sessionRefresh": true, "sessionMaxLifetime": 604800.0, "attributeMaxAge": nil, "cimdEnabled": true, "dcrEnabled": true,
 		"cimdAllowedHosts": nil, "codeMode": "off", "mcpApps": false, "idJag": false, "accessRequests": false,
-		"backendAuthMethod": "shared_secret", "identityAssertionMethod": "none", "identityAssertionConfig": nil,
+		"backendAuthMethod": "shared_secret", "backendAuthConfig": nil, "identityAssertionMethod": "none", "identityAssertionConfig": nil,
 		"pathRules": []any{}, "publicRequestsPerMinute": 120.0}
 }
 
@@ -588,6 +594,13 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 			refuse(400, "path_rules_unsupported", "Path rules are for web and api sites.")
 			return true
 		}
+		// path-rules.ts: a token-exchange backend has no user to serve a public path with.
+		for _, x := range rules {
+			if x.(map[string]any)["action"] == "public" && set["backendAuthMethod"] == "token_exchange" {
+				refuse(400, "public_path_token_exchange", "This site's backend uses token exchange, which needs a signed-in user: a public path has none. Use another backend authentication method first.")
+				return true
+			}
+		}
 		views := []any{}
 		base := ""
 		if u, _ := set["backendUrl"].(string); s.siteType == "api" && fakeHasPath(u) {
@@ -670,9 +683,87 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 		set["mcpApps"] = body["mcpApps"]
 	case "enabled":
 		set["enabled"] = body["enabled"]
+	case "backend-auth":
+		return f.backendAuth(s, body, reply, refuse)
+	case "code-mode":
+		// code-mode.ts applyCodeModeUpdate: off always; else a federated mcp site, then an eligible organization.
+		cm, _ := body["codeMode"].(string)
+		if cm != "off" {
+			active := false
+			for _, a := range s.servers {
+				active = active || (a.enabled && (f.servers[a.slug] == nil || f.servers[a.slug].enabled))
+			}
+			if s.siteType != "mcp" || !active {
+				refuse(400, "not_federated", "Code Mode applies only to mcp sites in MCP federation mode (at least one MCP server or REST API attached and on).")
+				return true
+			}
+			if !f.codeModeEligible {
+				refuse(400, "not_eligible", "Code Mode needs at least one real sign-in in this organization: a user must have signed in to one of its sites through AuthProxy. Sign in to any site once, then try again.")
+				return true
+			}
+		}
+		set["codeMode"] = cm
 	default:
 		return false
 	}
 	done()
+	return true
+}
+
+// fakeRevealedSecret: the shared secret a backend-auth write mints (it must never reach Terraform's state).
+const fakeRevealedSecret = "fake-revealed-origin-secret"
+
+// backendAuth: sites.ts applyBackendAuthUpdate + token-exchange.ts resolveExchangeTarget (the rules a test can reach).
+func (f *fakeAPI) backendAuth(s *fakeSite, body map[string]any, reply func(int, any), refuse func(int, string, string)) bool {
+	set := s.settings
+	method, _ := body["method"].(string)
+	config, _ := body["config"].(map[string]any)
+	var revealed any
+	switch method {
+	case "none":
+		set["backendAuthConfig"] = nil
+	case "shared_secret":
+		set["backendAuthConfig"] = nil
+		if h, _ := config["headerName"].(string); strings.TrimSpace(h) != "" {
+			set["backendAuthConfig"] = map[string]any{"headerName": strings.TrimSpace(h)}
+		}
+		if body["rotate"] == true {
+			f.rotations++
+			revealed = fakeRevealedSecret
+		}
+	case "token_exchange":
+		for _, r := range asList(set["pathRules"]) {
+			if r.(map[string]any)["action"] == "public" {
+				refuse(400, "public_path_token_exchange", "This site has public paths, which a token-exchange backend cannot serve (there is no user). Remove them on the Access tab first.")
+				return true
+			}
+		}
+		slug, _ := config["identityProvider"].(string)
+		idp, ok := f.idps[slug]
+		if !ok {
+			refuse(404, "not_found", fmt.Sprintf("Identity provider %q not found (built-in providers cannot be exchange targets)", slug))
+			return true
+		}
+		if config["subject"] == "idp_token" {
+			if te, _ := idp["tokenExchange"].(map[string]any); te == nil || te["retainUserTokens"] != true {
+				refuse(400, "", fmt.Sprintf("%q does not keep users' tokens. Turn on \"Keep users' tokens for token exchange\" on the identity provider first", idp["name"]))
+				return true
+			}
+			if !has(s.idps, slug) {
+				refuse(422, "token_exchange_unavailable", fmt.Sprintf("Users of %s don't sign in through %q, so no user token exists to exchange. Attach it on the site's Sign-in tab first", s.name, idp["name"]))
+				return true
+			}
+		}
+		set["backendAuthConfig"] = config
+	default:
+		refuse(400, "validation_error", "method: Invalid discriminator value")
+		return true
+	}
+	set["backendAuthMethod"] = method
+	out := map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews)}
+	if revealed != nil {
+		out["revealedCredential"] = revealed
+	}
+	reply(200, out)
 	return true
 }
