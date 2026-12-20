@@ -291,13 +291,25 @@ resource "authproxy_site_mcp_server" "wiki" {
 }
 `
 
-// Code Mode on a federated site of an organization where someone signed in (the contract dashboard has had no sign-in).
+// codeModeEligible: whether Code Mode can go on in the organization (a real sign-in, or raised limits). Fake: set it.
+func (h *harness) codeModeEligible(set bool) bool {
+	h.t.Helper()
+	if !h.contract {
+		h.api.mu.Lock()
+		h.api.codeModeEligible = set
+		h.api.mu.Unlock()
+		return set
+	}
+	eligible, _ := h.mustCall(http.MethodGet, h.path("code-mode/usage"), nil)["eligible"].(bool)
+	return eligible
+}
+
+// Code Mode on a federated site of an organization where it can go on.
 func TestEndToEndSiteCodeMode(t *testing.T) {
 	h := newHarness(t)
-	h.skipInContract("Code Mode opens after a real sign-in, which the contract dashboard never had")
-	h.api.mu.Lock()
-	h.api.codeModeEligible = true
-	h.api.mu.Unlock()
+	if !h.codeModeEligible(true) {
+		t.Skip("Code Mode can't go on in this organization (no sign-in yet)")
+	}
 	site := testSiteSlug(t, "s")
 	dir := t.TempDir()
 
@@ -349,6 +361,11 @@ func TestEndToEndSiteCodeModeRefusals(t *testing.T) {
 	h.apply(dir, codeModeConfig(site, "api", "off", ""))
 	h.noChanges(dir, "off on an api site")
 
+	if h.codeModeEligible(false) {
+		t.Log("Code Mode can go on in this organization: not_eligible is tested against the fake only")
+		h.apply(dir, codeModeConfig(site, "mcp", "off", wikiAttachment))
+		return
+	}
 	writeConfig(t, dir, codeModeConfig(site, "mcp", "enforced", wikiAttachment))
 	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false"); code == 0 ||
 		!strings.Contains(flat(out), "no user has signed in to this organization yet") || !strings.Contains(flat(out), "not_eligible") {
