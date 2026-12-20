@@ -4,7 +4,7 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Go tools run with `go run <module>[/cmd/<tool>]@<version>` (tfplugindocs, govulncheck)",
+      "description": "Go tools run with `go run <module>[/cmd/<tool>]@<version>` (tfplugindocs, govulncheck, goreleaser)",
       "managerFilePatterns": ["/(^|/)Makefile$/", "/^\\.github/workflows/.+\\.ya?ml$/"],
       "matchStrings": ["go run (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"],
       "datasourceTemplate": "go"

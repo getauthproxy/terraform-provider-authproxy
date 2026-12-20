@@ -76,4 +76,25 @@ starts it on a fresh local D1, and runs this mode against the provider ref pinne
 
 ## Releases
 
-Not set up yet. The first release adds GoReleaser, a GPG signing key and the Terraform Registry entry.
+[GoReleaser](https://goreleaser.com) (`.goreleaser.yml`, pinned in the Makefile and run through `go run`) builds
+darwin, linux, windows and freebsd on amd64 and arm64 (CGO off, `-trimpath`, the version in `main.version`), zips
+`terraform-provider-authproxy_<version>_<os>_<arch>.zip`, writes `terraform-provider-authproxy_<version>_SHA256SUMS`
+with the zips and `terraform-registry-manifest.json` (plugin protocol 6.0), and signs it with a detached binary GPG
+signature: what the Terraform Registry reads from a GitHub release.
+
+```sh
+make release-check      # goreleaser check
+make release-snapshot   # the release build without signing or publishing, then scripts/check-release-artifacts.sh
+```
+
+CI runs both on every pull request. To release:
+
+1. The release PR has updated `CHANGELOG.md`; it is merged to `main`.
+2. Before tagging (AuthProxy ADR-067 §16): AuthProxy's contract run is green at the tag's commit (`make
+   test-terraform-provider` in the monorepo with the ref pinned to it), and production serves every operation in
+   `internal/provider/required-operations.json` (otherwise the configure-time check stops every plan).
+3. A maintainer (or `authproxy-bot`) pushes a `vX.Y.Z` tag on that commit of `main`. `.github/workflows/release.yml`
+   checks the tag, imports the signing key (secrets `GPG_PRIVATE_KEY`, `PASSPHRASE`), builds, signs, checks the
+   artifacts and the signature, and creates a **draft** GitHub release.
+4. A maintainer pastes the CHANGELOG section into the draft and publishes it; the Terraform Registry picks up the
+   published release (the public key is on the registry's `getauthproxy` namespace).

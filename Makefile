@@ -1,9 +1,11 @@
 # terraform-provider-authproxy: build and test helpers.
 
-.PHONY: build test test-unit fmt fmt-check vet tidy-check check install-dev docs docs-check
+.PHONY: build test test-unit fmt fmt-check vet tidy-check check install-dev docs docs-check release-check release-snapshot release
 
-# tfplugindocs is a tool run at a pinned version, not a module dependency: nothing of it is in the provider's build.
+# Tools run at a pinned version through Go's module proxy and checksum database: not module dependencies (nothing of
+# them is in the provider's build) and, for GoReleaser, not a third-party GitHub Action. release.yml and CI use these.
 TFPLUGINDOCS = go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0
+GORELEASER = go run github.com/goreleaser/goreleaser/v2@v2.20.4
 
 ## Build the provider binary in this directory.
 build:
@@ -44,3 +46,18 @@ docs-check: docs
 
 ## What CI runs (except govulncheck, the docs check and the cross builds).
 check: fmt-check vet tidy-check test
+
+## Validate .goreleaser.yml.
+release-check:
+	$(GORELEASER) check
+
+## The release build without signing or publishing (CI's dry run), then the artifact checks.
+release-snapshot:
+	$(GORELEASER) release --snapshot --clean --skip=sign,publish
+	scripts/check-release-artifacts.sh dist
+
+## The signed release, as a draft GitHub release: only from .github/workflows/release.yml on a v* tag.
+release:
+	@test "$${GITHUB_ACTIONS:-}" = true || (echo "make release runs only in the release workflow (push a v* tag)"; exit 1)
+	$(GORELEASER) release --clean
+	scripts/check-release-artifacts.sh dist
