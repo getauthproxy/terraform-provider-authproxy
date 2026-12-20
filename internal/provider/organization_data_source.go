@@ -68,7 +68,7 @@ func (d *organizationDataSource) Schema(_ context.Context, _ datasource.SchemaRe
 	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Reads one of the organizations the signed-in person is a member of. An organization this " +
-			"sign-in can't see is an error, and so is one it can only view as an AuthProxy operator (ADR-070).",
+			"sign-in can't see is an error, and so is one it can only view as an AuthProxy operator.",
 		Attributes: map[string]schema.Attribute{
 			"slug": schema.StringAttribute{
 				Optional:            true,

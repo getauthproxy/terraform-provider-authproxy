@@ -1,0 +1,28 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: ""
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- Read by `slug` (and `organization`, the provider's when not set), with the attributes of the resource of the same
+  name that AuthProxy holds. There are no list data sources.
+- A slug that doesn't exist is an error naming the organization and the slug; an organization your sign-in can't see is
+  the same error as for resources.
+- Never a secret: write-only arguments and their `_version` counters are not there, nor a site's create-only
+  `template_option` and `initial_identity_providers`, nor an MCP server's inline `spec_document` (AuthProxy doesn't
+  return it). The built-in identity providers (`google`, `github`, `microsoft`) have no settings to read.
+- A customer organization you can only view as an AuthProxy operator is refused: its configuration never goes into a
+  state file.
+
+{{ .SchemaMarkdown | trimspace }}

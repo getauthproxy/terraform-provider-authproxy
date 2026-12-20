@@ -1,0 +1,42 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Organization entities"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+One rule: `effect` (`allow`, the default, or `deny`) and `rules`, whose conditions must all hold (values inside one
+condition are alternatives). Deny wins over allow; the order of a site's policies never changes who gets in.
+
+- Conditions: `emails`, `domains` (lowercase; `*` alone admits every signed-in user), `require_identity_providers`
+  (with Entra `tenants` for the built-in `microsoft`), `service_accounts`, `ip_ranges` and `countries` (`in` or
+  `not_in`), `groups`, `claim` (string values only in this version), `github` (`orgs`, `teams`).
+- A condition removed from the configuration is removed from the policy; lists go back to empty.
+- A policy whose stored rules this version can't express (a number or boolean claim value, rules a newer AuthProxy
+  added) is refused at read time instead of being rewritten: manage it in the dashboard.
+- Outputs: `allows_everyone`, `warnings` (AuthProxy's warnings about the rule).
+- A change applies to every site the policy is attached to. A policy still attached can't be deleted (`in_use`).
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<slug>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

@@ -24,5 +24,14 @@ Not used, on purpose:
 - An HTTP or retry library: `net/http`, one retry on 401.
 - An OpenAPI-generated client: resources are few, and their API shapes are checked by the tests.
 
+Tools, run with `go run <module>@<version>` at a version pinned in the Makefile or CI (not in `go.mod`, nothing of
+them in the provider's build; each comes through Go's module proxy and checksum database). Renovate bumps them through
+the regex manager in `renovate.json`.
+
+| Tool | Version | Where | Why |
+|---|---|---|---|
+| `golang.org/x/vuln/cmd/govulncheck` | v1.1.4 | CI | Known vulnerabilities in the code paths the provider reaches. |
+| `github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs` | v0.25.0 | `make docs`, `make docs-check` (CI) | Generates `docs/`, the Terraform Registry's pages, from the schemas, `templates/` and `examples/`: HashiCorp's own generator, which the registry's layout follows. |
+
 Toolchain: `go` and `toolchain` in `go.mod`. CI uses `GOTOOLCHAIN=auto`, which fetches that exact toolchain.
 Terraform for the end-to-end tests: `scripts/install-terraform.sh` (version and SHA-256 pinned).

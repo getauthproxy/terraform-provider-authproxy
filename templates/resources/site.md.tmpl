@@ -1,0 +1,66 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Sites"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- One of `backend_url` (reachable from the internet), `template` (`sample_app`, `public_mcp`, `openapi_petstore`: a site
+  that needs no backend) or `tunnel = { local_url_hint = "http://localhost:3000" }` (an app on your machine, through
+  AuthProxy Tunnel). Moving between `backend_url` and `tunnel` is an in-place change. `template` (and `template_option`)
+  is used at create only: to move a template site to your own backend, remove `template` and set `backend_url` (in
+  place); a later change of `template` changes nothing (a warning says so).
+- `site_type` `web` (default), `mcp` or `api`; a template decides it (leave it out). Changing the type is in place and is
+  written first (to `web`, right after the backend, which must then be an origin): leaving `mcp` turns MCP Apps off,
+  `web` turns ID-JAG off; Code Mode stays as it is. `enabled = false` is written first (a new site never serves),
+  `enabled = true` last.
+- Settings not set go back to AuthProxy's defaults (`enabled` true, sessions 86400 s / refresh / 604800 s, client
+  registration on for any host, attributes trusted 8 hours, MCP Apps / ID-JAG / access requests off).
+  `identity_assertion` not set is left to AuthProxy (`none`, or the template's); `header_name`, `audience`,
+  `ttl_seconds` and `algorithm` are for `method = "signed_jwt"` only. Only the settings that changed are written, one
+  call per group.
+- If a setting is refused right after the create (`mcp_apps`, `id_jag` and `access_requests` are for owners and admins;
+  ID-JAG can be off on a deployment), the new site is deleted again and nothing is kept, so the next apply creates it
+  afresh. A member can't delete a site: the error then names the site to delete in the dashboard (or to import).
+- The name is fixed at creation: a change is a plan error; keep it, or change the slug to replace the site. `slug` and
+  `organization` replace the site, which deletes it and signs everyone out.
+- A new site gets the built-ins in `initial_identity_providers` (default `google`, `github`; used at create only) and its
+  own `<slug>-access` access policy allowing whoever created it. Manage the providers with
+  `authproxy_site_identity_provider` (it adopts the built-ins). After an import, the first apply records
+  `initial_identity_providers` from the configuration (no call). The `<slug>-access` policy isn't managed here; AuthProxy
+  deletes it with the site unless another site uses it.
+- `path_rules` (web and api sites): `public` paths need no sign-in, `restrict` paths need extra policies; the whole list,
+  compared in AuthProxy's normal form (a public path's trailing `/` and default `GET` are no diff). Going to `mcp`, they
+  are removed before the type. `public_requests_per_minute` (default 120) is the per-IP limit on public paths. Not set
+  = none: rules AuthProxy holds (after an import, say) are removed, and the plan warns when that removes restrict rules.
+  Moving an api site's base path with new restrict rules writes the held rules plus the new ones before the backend; a
+  rule under the old base path can only follow the backend (the plan warns about the gap).
+- Tool rules of an MCP site are on `authproxy_site_mcp_server` (`tool_rules`).
+- Not here: backend authentication and Code Mode, which AuthProxy checks against the site's attachments: they are
+  `authproxy_site_backend_auth` and `authproxy_site_code_mode`. Read only here: `backend_auth_method`, `code_mode`;
+  outputs `url`, `subdomain`, `site_id`.
+- Destroy deletes the site (confirmed with its name): its configuration, sessions and tokens go.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<slug>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

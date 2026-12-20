@@ -242,7 +242,7 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"auth_type": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString("none"),
 				Validators: []validator.String{oneOf("none", "bearer", "api_key", "shared_secret", "token_exchange", "connection")},
 				MarkdownDescription: "How AuthProxy authenticates to the upstream: `none`, `bearer` (`token_wo` as a bearer token), " +
-					"`api_key` (`token_wo` in `api_key_name`), `shared_secret` (an ADR-008 secret with a timestamp), `token_exchange` " +
+					"`api_key` (`token_wo` in `api_key_name`), `shared_secret` (a shared secret, sent with a timestamp; `token_wo` or one AuthProxy generates), `token_exchange` " +
 					"(a per-user token from your identity provider, `token_exchange`) or `connection` (each user's own third-party token, " +
 					"`user_connection`; owners and admins)."},
 			"token_wo": schema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true,
@@ -259,9 +259,9 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"secret_header_name": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(defaultSecretHeader),
 				Validators:          []validator.String{stepHeaderName(defaultSecretHeader)},
 				MarkdownDescription: "`shared_secret`: the header carrying it (`X-AuthProxy-Secret`)."},
-			"token_exchange": exchangeTargetAttribute("`token_exchange`: what to ask the identity provider for (ADR-033). Applied whole on every change.", "upstream"),
+			"token_exchange": exchangeTargetAttribute("`token_exchange`: what to ask the identity provider for. Applied whole on every change.", "upstream"),
 			"user_connection": schema.SingleNestedAttribute{Optional: true,
-				MarkdownDescription: "`connection`: the connection provider whose user tokens are sent (ADR-049). Linking, changing the " +
+				MarkdownDescription: "`connection`: the connection provider whose user tokens are sent. Linking, changing the " +
 					"provider or header, and moving `url` need an owner or admin.",
 				Attributes: map[string]schema.Attribute{
 					"provider": schema.StringAttribute{Required: true, Validators: []validator.String{slugValue()},
@@ -300,7 +300,7 @@ func (r *mcpServerResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 			"enabled": schema.BoolAttribute{Optional: true, Computed: true, Default: booldefault.StaticBool(true),
 				MarkdownDescription: "Off: no site serves its tools."},
 			"tunnel": schema.SingleNestedAttribute{Optional: true,
-				MarkdownDescription: "Serve it through its own AuthProxy Tunnel, with no public URL (ADR-055); run the connector with a key " +
+				MarkdownDescription: "Serve it through its own AuthProxy Tunnel, with no public URL; run the connector with a key " +
 					"from the dashboard or CLI. Not with `url` or `user_connection`. Removing the block needs `url` (back to a public URL; the keys are kept).",
 				Attributes: map[string]schema.Attribute{
 					"path": schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""),

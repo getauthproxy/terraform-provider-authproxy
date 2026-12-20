@@ -1,0 +1,38 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Site attachments"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- Changing the site or the key replaces the attachment; its settings change in place by attaching again. Detached
+  outside Terraform: the next plan attaches it again.
+- A create never takes over an attachment made outside Terraform: it fails and names the `terraform import` command.
+- Order and other rules shared by every attachment: see the [Site attachments](../guides/site-attachments) guide.
+- `tool`: a federated tool (`<namespace>__<tool>`) or `<namespace>__*`; the namespace must be one of the site's MCP
+  servers': reference the `authproxy_site_mcp_server` (its `namespace`), so it is attached first. Changing `policy`
+  swaps it in place.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<site>/<tool>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

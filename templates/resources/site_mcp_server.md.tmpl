@@ -1,0 +1,40 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Site attachments"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- Changing the site or the key replaces the attachment; its settings change in place by attaching again. Detached
+  outside Terraform: the next plan attaches it again.
+- A create never takes over an attachment made outside Terraform: it fails and names the `terraform import` command.
+- Order and other rules shared by every attachment: see the [Site attachments](../guides/site-attachments) guide.
+- MCP sites only. `namespace`, `enabled`, `required_scope_override` and `tool_filter_override` change in place.
+- `tool_rules`: the whole list; not set = none (the plan warns when that removes rules AuthProxy holds). They never lag
+  behind an attachment that serves: a new attachment with rules is attached disabled, given its rules, then enabled; on
+  update the rules go first (after the attach when it disables the server), and refused rules change nothing else. A
+  rule field this provider doesn't know (a newer AuthProxy) is an error, never dropped.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<site>/<mcp_server>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

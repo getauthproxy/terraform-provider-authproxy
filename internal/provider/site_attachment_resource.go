@@ -65,7 +65,8 @@ var attachmentKinds = []attachmentKind{
 			"A new site already has the built-ins it was created with: attaching one of those adopts it."},
 	{typeName: "site_access_policy", segment: "access-policies", keyAttr: "access_policy", keyInput: "accessPolicy",
 		keyRule: slugValue(), keyDoc: "The access policy's slug.", siteField: "accessPolicies",
-		summary: "Attaches an access policy to a site: the union of its policies decides who gets in (none attached = nobody)."},
+		summary: "Attaches an access policy to a site. A matching allow policy admits, a matching deny policy refuses, and deny wins; " +
+			"with no allow policy attached, nobody gets in."},
 	{typeName: "site_service_account", segment: "service-accounts", keyAttr: "service_account", keyInput: "serviceAccount",
 		keyRule: slugValue(), keyDoc: "The service account's slug.", siteField: "serviceAccounts",
 		summary: "Lets a service account's tokens work on an MCP or API site. Detaching it revokes the tokens it got there by token exchange."},
@@ -224,7 +225,7 @@ func (r *siteAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequ
 			Validators:          []validator.String{slugValue()},
 			MarkdownDescription: "The organization's slug; the provider's `organization` when not set."},
 		"site": schema.StringAttribute{Required: true, PlanModifiers: replace, Validators: []validator.String{slugValue()},
-			MarkdownDescription: "The site's slug. Changing it moves the attachment (detach, then attach to the new site)."},
+			MarkdownDescription: "The site's slug. Changing it replaces the attachment."},
 		k.keyAttr: schema.StringAttribute{Required: true, PlanModifiers: replace, Validators: []validator.String{k.keyRule},
 			MarkdownDescription: k.keyDoc + " Changing it replaces the attachment."},
 	}
@@ -259,9 +260,9 @@ func (r *siteAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequ
 
 func (r *siteAttachmentResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{Attributes: map[string]identityschema.Attribute{
-		"organization": identityschema.StringAttribute{RequiredForImport: true},
-		"site":         identityschema.StringAttribute{RequiredForImport: true},
-		r.kind.keyAttr: identityschema.StringAttribute{RequiredForImport: true},
+		"organization": identityschema.StringAttribute{RequiredForImport: true, Description: "The organization's slug."},
+		"site":         identityschema.StringAttribute{RequiredForImport: true, Description: "The site's slug."},
+		r.kind.keyAttr: identityschema.StringAttribute{RequiredForImport: true, Description: r.kind.keyDoc},
 	}}
 }
 

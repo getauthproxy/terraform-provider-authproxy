@@ -51,6 +51,27 @@ jobs:
       - name: govulncheck
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.1.4 ./...
 
+  # docs/ is generated (tfplugindocs, pinned in the Makefile) and checked in: it must be what `make docs` makes from the
+  # schemas, templates/ and examples/. The examples must be formatted.
+  docs:
+    name: docs are generated and current
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Terraform (tfplugindocs reads the schema through it)
+        run: |
+          scripts/install-terraform.sh "$RUNNER_TEMP/terraform"
+          echo "$RUNNER_TEMP/terraform" >> "$GITHUB_PATH"
+      - name: terraform fmt (examples)
+        run: terraform fmt -recursive -check examples
+      - name: make docs-check
+        run: make docs-check
+
   # Builds on every platform a release will ship.
   build:
     name: build (${{ matrix.goos }}/${{ matrix.goarch }})
