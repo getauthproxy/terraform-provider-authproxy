@@ -130,7 +130,7 @@ func (p *authproxyProvider) Configure(ctx context.Context, req provider.Configur
 		return
 	}
 	data := &providerData{
-		client:       client.New(source, fmt.Sprintf("terraform-provider-authproxy/%s terraform/%s", p.version, req.TerraformVersion)),
+		client:       client.New(source, userAgent(p.version, req.TerraformVersion, os.Getenv)),
 		organization: org,
 	}
 	if err := checkOperations(ctx, data.client, tok.APIBase); err != nil {

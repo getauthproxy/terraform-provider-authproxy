@@ -13,6 +13,7 @@ func send(t *testing.T, h http.Handler, method, path, body string) int {
 	t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+e2eToken)
+	req.Header.Set("User-Agent", "terraform-provider-authproxy/test terraform/1.14.3 (linux-amd64; ci)")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, req)
 	return w.Code
@@ -73,5 +74,27 @@ func TestLeftoversFindsExistingEntities(t *testing.T) {
 	api.accounts["ci"] = map[string]any{"slug": "ci"}
 	if left := h.leftovers(); strings.Join(left, ",") != "service-accounts/ci" {
 		t.Fatalf("leftovers: %v", left)
+	}
+}
+
+// The harness refuses a call whose User-Agent isn't the provider's full one (useragent.go), so every e2e test checks it.
+func TestHarnessChecksTheUserAgent(t *testing.T) {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = io.WriteString(w, `{}`) })
+	rec := &recorder{inner: inner, org: "acme"}
+	for ua, want := range map[string]int{
+		"terraform-provider-authproxy/0.2.0 terraform/1.14.3 (linux-amd64; ci)":         200,
+		"terraform-provider-authproxy/0.2.0 terraform/1.14.3 (darwin-arm64; ci; agent)": 200,
+		"terraform-provider-authproxy/0.2.0 terraform/1.14.3":                           400,
+		"terraform-provider-authproxy/0.2.0 (linux-amd64; ci)":                          400,
+		"Go-http-client/1.1": 400,
+	} {
+		req := httptest.NewRequest("GET", "/api/orgs", nil)
+		req.Header.Set("Authorization", "Bearer "+e2eToken)
+		req.Header.Set("User-Agent", ua)
+		w := httptest.NewRecorder()
+		rec.ServeHTTP(w, req)
+		if w.Code != want {
+			t.Errorf("%q: %d, want %d", ua, w.Code, want)
+		}
 	}
 }
