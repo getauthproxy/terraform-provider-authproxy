@@ -300,7 +300,11 @@ func (h *harness) codeModeEligible(set bool) bool {
 		h.api.mu.Unlock()
 		return set
 	}
-	eligible, _ := h.mustCall(http.MethodGet, h.path("code-mode/usage"), nil)["eligible"].(bool)
+	usage, _ := h.mustCall(http.MethodGet, h.path("code-mode/usage"), nil)["codeMode"].(map[string]any)
+	eligible, ok := usage["eligible"].(bool)
+	if !ok {
+		h.t.Fatalf("code-mode/usage has no codeMode.eligible: %v", usage)
+	}
 	return eligible
 }
 
