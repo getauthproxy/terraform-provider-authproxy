@@ -1,7 +1,8 @@
 package client
 
 // The contract recording (ADR-067 §10): with AUTHPROXY_TF_CONTRACT_RECORD set to a file, every call appends one JSON
-// line naming the fields the provider sent and the answer's fields it decoded, never a value. The monorepo's contract
+// line naming the fields the provider sent and the answer's fields it decoded: no body or query value, but the path is
+// the concrete one, so it holds the organization's and the objects' slugs. The monorepo's contract
 // run (`make test-terraform-provider` with TF_CONTRACT_SNAPSHOT) turns these lines into the dashboard's
 // terraform-contract.json, which fails a dashboard test when the registry removes or renames anything the provider uses.
 
@@ -19,7 +20,7 @@ const RecordEnv = "AUTHPROXY_TF_CONTRACT_RECORD"
 // Call is one recorded line.
 type Call struct {
 	Method string `json:"method"`
-	// Path is the concrete path ("/api/acme/sites/admin"); the contract run maps it to an operation.
+	// Path is the concrete path ("/api/acme/sites/admin"), slugs included; the contract run maps it to an operation.
 	Path   string   `json:"path"`
 	Status int      `json:"status"`
 	Query  []string `json:"query"`

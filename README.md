@@ -408,8 +408,8 @@ tests, which drive the real `terraform` binary (when it is on PATH) against a fa
 See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 `internal/provider/required-operations.json` lists every registry operation the provider calls. With
-`AUTHPROXY_TF_CONTRACT_RECORD=<file>` the provider appends, per call, the field names it sent and decoded (never a
-value); AuthProxy's contract run (`make test-terraform-provider`) turns them into its `terraform-contract.json`, which
+`AUTHPROXY_TF_CONTRACT_RECORD=<file>` the provider appends, per call, the field names it sent and decoded (no body or
+query value; the concrete path, so the organization's and objects' slugs); AuthProxy's contract run (`make test-terraform-provider`) turns them into its `terraform-contract.json`, which
 fails a dashboard test when the registry removes or renames anything the released provider uses, and checks that this
 list equals the operations the end-to-end tests call.
 

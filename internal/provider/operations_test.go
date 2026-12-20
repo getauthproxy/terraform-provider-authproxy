@@ -1,6 +1,7 @@
 package provider
 
 import (
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -48,5 +49,32 @@ func TestEndToEndConfigureRefusesMissingOperations(t *testing.T) {
 	h.api.mu.Unlock()
 	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 {
 		t.Fatalf("plan (%d):\n%s", code, out)
+	}
+}
+
+// The fake refuses a provider call to a route it doesn't know, or to an operation missing from
+// required-operations.json, so the provider's CI catches a call the configure-time check wouldn't cover.
+func TestFakeRefusesUnlistedOperations(t *testing.T) {
+	f := newFakeAPI("acme")
+	call := func(method, path string) (int, string) {
+		r := httptest.NewRequest(method, path, nil)
+		r.Header.Set(fromProviderHeader, "1")
+		w := httptest.NewRecorder()
+		f.ServeHTTP(w, r)
+		return w.Code, w.Body.String()
+	}
+	if code, body := call("GET", "/api/acme/no-such-thing"); code != 500 || !strings.Contains(body, "fake_unknown_route") {
+		t.Fatalf("unknown route: %d %s", code, body)
+	}
+	fakeRoutes = append(fakeRoutes, struct{ method, path, op string }{"GET", "/api/{org}/unlisted-things", "unlisted_things_list"})
+	t.Cleanup(func() { fakeRoutes = fakeRoutes[:len(fakeRoutes)-1] })
+	if code, body := call("GET", "/api/acme/unlisted-things"); code != 500 || !strings.Contains(body, "fake_unlisted_operation") {
+		t.Fatalf("unlisted operation: %d %s", code, body)
+	}
+	if code, body := call("GET", "/api/acme/service-accounts/x"); code == 500 {
+		t.Fatalf("a listed operation was refused: %s", body)
+	}
+	if got := fakeOperation("POST", "/api/acme/sites/s/identity-providers/attach"); got != "sites_attach_identity_provider" {
+		t.Fatalf("most literal template: %q", got)
 	}
 }

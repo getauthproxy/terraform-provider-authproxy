@@ -55,6 +55,9 @@ func TestDoRecordsFieldNamesOnly(t *testing.T) {
 	}
 	raw, err := os.ReadFile(file)
 	must(err)
+	if st, err := os.Stat(file); err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("recording mode: %v %v", st.Mode(), err)
+	}
 	for _, v := range []string{"secret-value", "admin-value", "a@b.c", "x@y.z", "t1"} {
 		if strings.Contains(string(raw), v) {
 			t.Fatalf("a value is in the recording: %s", raw)

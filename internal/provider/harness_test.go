@@ -94,8 +94,14 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Header.Del("Authorization")
 	r.Header.Set("X-Auth-Scope", scope)
+	if !rc.contract {
+		r.Header.Set(fromProviderHeader, "1") // the fake checks the provider's calls against required-operations.json
+	}
 	rc.inner.ServeHTTP(sw, r)
 }
+
+// fromProviderHeader marks, for the fake, a request the provider sent (not the harness's own setup calls).
+const fromProviderHeader = "X-Fake-From-Provider"
 
 // hiddenOrgSlug: an organization slug no dashboard has (hideOrg in contract mode).
 const hiddenOrgSlug = "tf-contract-no-such-org"

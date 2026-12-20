@@ -55,6 +55,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
+	if r.Header.Get(fromProviderHeader) != "" && unlistedOperation(w, r) {
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if r.URL.Path == "/api/orgs" && r.Method == http.MethodGet {
 		// orgs_list: the caller's organizations (the fake's one; the harness acts as its owner).
