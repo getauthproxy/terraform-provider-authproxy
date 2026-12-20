@@ -1,8 +1,11 @@
-# The signed release for the Terraform Registry, on a v* tag (pushed by a maintainer or authproxy-bot; a tag pushed with
-# a workflow's GITHUB_TOKEN would not start this). GoReleaser (.goreleaser.yml) builds the eight platforms, writes
-# SHA256SUMS with the registry manifest and signs it; scripts/check-release-artifacts.sh checks everything (signature
-# against the pinned key, toolchain, version, an install by terraform); scripts/upload-release.sh then creates a DRAFT
-# GitHub release from exactly those files. A person reads it, pastes the CHANGELOG section and publishes it.
+# The signed release for the Terraform Registry, on a v* tag: created by authproxy-bot when a release PR is merged
+# (release-pr.yml), or pushed by a maintainer for a pre-release (a tag created with a workflow's GITHUB_TOKEN would not
+# start this). The `release` environment's reviewer approves the run: the one manual step of a release. GoReleaser
+# (.goreleaser.yml) builds the eight platforms, writes SHA256SUMS with the registry manifest and signs it;
+# scripts/check-release-artifacts.sh checks everything (signature against the pinned key, toolchain, version, an install
+# by terraform); only then scripts/upload-release.sh uploads exactly those files to a draft GitHub release, checks what
+# GitHub stored, and publishes it with the CHANGELOG section as its notes. The draft keeps the release invisible (and
+# the Terraform Registry, which reads published releases, away) until every asset is there and checked.
 #
 # Set up once (CONTRIBUTING.md, Releases): the `release` environment (deployment rule: tags v*; a required reviewer),
 # holding the secrets GPG_PRIVATE_KEY (ASCII-armored private key) and PASSPHRASE, and none at repository level; the
@@ -30,12 +33,12 @@ env:
 
 jobs:
   goreleaser:
-    name: build, sign, check and draft the release
+    name: build, sign, check and publish the release
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: release
     permissions:
-      contents: write # create the draft release and upload its assets
+      contents: write # create the release, upload its assets, publish it
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -47,13 +50,33 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
-          if ! printf '%s' "$TAG" | grep -Eq "^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-$id(\.$id)*)?\$"; then
+          if ! grep -Eq "^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-$id(\.$id)*)?\$" <<< "$TAG"; then
             echo "::error::$TAG is not a version tag (vMAJOR.MINOR.PATCH[-pre-release])"; exit 1
           fi
           git fetch --no-tags origin main
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
             echo "::error::$TAG ($GITHUB_SHA) is not on main"; exit 1
           fi
+
+      # Before the key and the build: a final version without its CHANGELOG section stops here.
+      - name: Release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version="${TAG#v}"
+          notes="$RUNNER_TEMP/release-notes.md"
+          if go run ./tools/release notes -version "$version" > "$notes"; then
+            echo "notes: the CHANGELOG section for $version"
+          else
+            case "$version" in
+              *-*)
+                printf 'Pre-release %s: the changes under "Unreleased" in [CHANGELOG.md](%s/%s/blob/%s/CHANGELOG.md).\n' \
+                  "$version" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$TAG" > "$notes"
+                echo "notes: a pre-release without its own section" ;;
+              *) echo "::error::CHANGELOG.md at $TAG has no section for $version"; exit 1 ;;
+            esac
+          fi
+          echo "RELEASE_NOTES_FILE=$notes" >> "$GITHUB_ENV"
 
       - name: Import the signing key
         env:
@@ -83,7 +106,7 @@ jobs:
           scripts/install-terraform.sh "$RUNNER_TEMP/terraform"
           echo "$RUNNER_TEMP/terraform" >> "$GITHUB_PATH"
 
-      - name: Build, sign, check, draft
+      - name: Build, sign, check, publish
         env:
           # The tag that started this run: with an rc and a final tag on one commit, GoReleaser would pick either.
           GORELEASER_CURRENT_TAG: ${{ github.ref_name }}

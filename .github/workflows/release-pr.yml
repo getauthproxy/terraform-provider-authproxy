@@ -1,0 +1,173 @@
+# The release PR, and the tag when it is merged. With release.yml, a release needs one action from a person: approving
+# the `release` environment, which guards the signing key.
+#
+# 1. `plan` + `pr`, on every push to main (and by hand, from main only): when CHANGELOG.md has entries under
+#    "## [Unreleased]", opens or updates the release PR from the branch release/next: main plus one commit by
+#    authproxy-bot (made through the git data API, so GitHub signs it) that moves them under "## [X.Y.Z] - <today>" and
+#    updates the compare links (tools/release). X.Y.Z comes from the Conventional Commits since the last tag (a feat
+#    bumps the minor; a breaking change, `!` or a BREAKING CHANGE footer, the minor below 1.0 and the major from it;
+#    anything else the patch), or from the `version` input. The branch is rebuilt from main each time: edit the entries
+#    on main, not on the branch.
+# 2. `check` + `tag`, on the push that merges it: checks what the merge contains (CHANGELOG.md only, exactly what the
+#    release PR makes from main's CHANGELOG, from a PR with one verified commit by authproxy-bot), then creates the tag
+#    vX.Y.Z on it as authproxy-bot. The bot's token is what starts release.yml (a tag created with this workflow's
+#    GITHUB_TOKEN would start nothing); release.yml then waits for the reviewer.
+#
+# authproxy-bot is the organization's GitHub App, as in getauthproxy/cli and getauthproxy/connector: the organization
+# variable RELEASE_APP_ID, and its private key RELEASE_APP_KEY as a secret of the environment `release-bot`
+# (deployment branches: main only), so only the two jobs here that need it, on main, can mint its token. The jobs that
+# decide (`plan`, `check`) run without it; the bot jobs run only when there is something to do. A pre-release
+# (vX.Y.Z-rc.N) is still tagged by hand. Setup: CONTRIBUTING.md, Releases.
+#
+# The logic is in scripts/release-tag.sh and scripts/release-pr.sh (tested by scripts/test-release-scripts.sh with a
+# fake gh) and tools/release (Go tests). No third-party action: actions/checkout and actions/create-github-app-token,
+# pinned by commit as in the CLI's and the connector's release workflows; the GitHub API through the runner's gh.
+# (create-github-app-token v3 deprecates `app-id` for `client-id`: a follow-up, it needs the app's client id as a
+# variable.)
+name: Release PR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to release, X.Y.Z (no leading v). Empty: from the commits since the last tag."
+        required: false
+        type: string
+
+# No workflow-level concurrency: a later push must never cancel the run that tags a merged release PR.
+permissions: {}
+
+env:
+  GOTOOLCHAIN: auto
+  RELEASE_BRANCH: release/next
+
+jobs:
+  check:
+    name: did this push merge a release PR?
+    if: github.event_name == 'push' && github.repository_owner == 'getauthproxy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read # find the pull request a commit was merged from, and its commits
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the CHANGELOG before the push
+          persist-credentials: false
+      - id: check
+        env:
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/release-tag.sh check
+
+  tag:
+    name: tag v${{ needs.check.outputs.version }}
+    needs: check
+    if: needs.check.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-bot
+    permissions:
+      contents: read
+    steps:
+      - name: The bot's credentials are set
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+          APP_KEY_SET: ${{ secrets.RELEASE_APP_KEY != '' }}
+        run: |
+          if [ -z "$APP_ID" ] || [ "$APP_KEY_SET" != true ]; then
+            echo "::error::the variable RELEASE_APP_ID and the release-bot environment's secret RELEASE_APP_KEY (authproxy-bot) are not available"
+            exit 1
+          fi
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          VERSION: ${{ needs.check.outputs.version }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: scripts/release-tag.sh create
+
+  plan:
+    name: what to release
+    if: github.repository_owner == 'getauthproxy' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the tags and the commits since the last one
+          persist-credentials: false
+      - id: plan
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          OUT_DIR: ${{ runner.temp }}
+        run: scripts/release-pr.sh plan
+
+  pr:
+    name: open or update the release PR (${{ needs.plan.outputs.version }})
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release-bot
+    permissions:
+      contents: read
+    concurrency:
+      group: release-pr
+      cancel-in-progress: false # one release PR update at a time
+    steps:
+      - name: The bot's credentials are set
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+          APP_KEY_SET: ${{ secrets.RELEASE_APP_KEY != '' }}
+        run: |
+          if [ -z "$APP_ID" ] || [ "$APP_KEY_SET" != true ]; then
+            echo "::error::the variable RELEASE_APP_ID and the release-bot environment's secret RELEASE_APP_KEY (authproxy-bot) are not available"
+            exit 1
+          fi
+      - id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # Planned again here (same commit, same result) rather than handed over: the prepared file stays in this job.
+      - id: plan
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          OUT_DIR: ${{ runner.temp }}
+        run: scripts/release-pr.sh plan
+      - if: steps.plan.outputs.version != ''
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          WHY: ${{ steps.plan.outputs.why }}
+          LATEST: ${{ steps.plan.outputs.latest }}
+          SHA: ${{ github.sha }}
+          REPO: ${{ github.repository }}
+          OUT_DIR: ${{ runner.temp }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: scripts/release-pr.sh push
