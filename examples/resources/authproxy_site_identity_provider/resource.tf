@@ -1,3 +1,20 @@
+variable "okta_client_secret" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
+# The organization's OIDC provider attached below.
+resource "authproxy_identity_provider" "okta" {
+  slug                     = "okta"
+  name                     = "Okta"
+  issuer                   = "https://sso.example.com"
+  client_id                = "0oa1b2c3d4"
+  client_secret_wo         = var.okta_client_secret
+  client_secret_wo_version = 1
+  scopes                   = "openid email profile groups"
+}
+
 resource "authproxy_site" "admin" {
   slug        = "admin"
   name        = "Admin panel"
@@ -20,5 +37,5 @@ resource "authproxy_site_identity_provider" "github" {
 # An organization OIDC provider.
 resource "authproxy_site_identity_provider" "okta" {
   site              = authproxy_site.admin.slug
-  identity_provider = "okta"
+  identity_provider = authproxy_identity_provider.okta.slug
 }

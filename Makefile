@@ -17,13 +17,14 @@ test:
 test-unit:
 	go test -count=1 -short ./...
 
+# The examples need terraform on PATH; without it they are skipped with a note (CI's docs job always checks them).
 fmt:
 	gofmt -w .
-	terraform fmt -recursive examples
+	@if command -v terraform >/dev/null 2>&1; then terraform fmt -recursive examples; else echo "terraform not on PATH: examples/ not formatted"; fi
 
 fmt-check:
 	@test -z "$$(gofmt -l .)" || (gofmt -l .; exit 1)
-	terraform fmt -recursive -check examples
+	@if command -v terraform >/dev/null 2>&1; then terraform fmt -recursive -check examples; else echo "terraform not on PATH: examples/ not checked"; fi
 
 vet:
 	go vet ./...

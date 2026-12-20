@@ -6,7 +6,7 @@ resource "authproxy_site" "admin" {
 
 resource "authproxy_access_policy" "engineering" {
   name  = "Engineering"
-  rules = { domains = ["acme.com"] }
+  rules = { domains = ["example.com"] }
 }
 
 resource "authproxy_site_access_policy" "engineering" {

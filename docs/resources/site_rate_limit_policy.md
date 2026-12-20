@@ -49,7 +49,7 @@ resource "authproxy_site_rate_limit_policy" "site" {
 - Changing the site or the key replaces the attachment; its settings change in place by attaching again. Detached
   outside Terraform: the next plan attaches it again.
 - A create never takes over an attachment made outside Terraform: it fails and names the `terraform import` command.
-- Order and other rules shared by every attachment: see the *Site attachments* guide.
+- Order and other rules shared by every attachment: see the [Site attachments](../guides/site-attachments) guide.
 - One policy per `scope`: `caller` (each caller's own bucket) or `site` (the site's total bearer traffic). Changing
   `policy` swaps it in place. MCP and API sites.
 
@@ -60,7 +60,7 @@ resource "authproxy_site_rate_limit_policy" "site" {
 
 - `policy` (String) The rate-limit policy's slug. Changing it swaps the policy in place.
 - `scope` (String) `caller` (each caller's own bucket) or `site` (the site's total bearer traffic). One policy per scope. Changing it replaces the attachment.
-- `site` (String) The site's slug. Changing it moves the attachment (detach, then attach to the new site).
+- `site` (String) The site's slug. Changing it replaces the attachment.
 
 ### Optional
 

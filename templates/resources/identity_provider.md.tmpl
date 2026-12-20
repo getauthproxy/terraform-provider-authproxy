@@ -23,7 +23,7 @@ An organization's OpenID Connect provider (Okta, Entra ID, Keycloak, Auth0, …)
   is never sent where it wasn't entered for). It is never stored in state or plan, and never read back. Changing only
   the secret's value plans nothing: bump the version. A plan that changes `issuer` without a new version warns that the
   secret goes out with it.
-- `issuer` has no trailing slash (AuthProxy strips it; write `https://acme.auth0.com`, not `https://acme.auth0.com/`).
+- `issuer` has no trailing slash (AuthProxy strips it; write `https://example.auth0.com`, not `https://example.auth0.com/`).
 - Every other setting is managed: scopes, claims (`email_claim`, `name_claim`, `sub_claim`, `groups_claim`),
   `use_userinfo`, `assume_email_verified`, `display_name`, `redirect`, `backchannel_logout`, `rp_logout`, and the ID-JAG
   settings (`id_jag`, `id_jag_issuer`, `id_jag_assume_email_verified`: owners and admins only). A setting removed from
@@ -66,12 +66,12 @@ secret as the write-only `exchange_client_secret_wo` + `exchange_client_secret_w
 
 Import by id, `<organization>/<slug>`:
 
-After an import, state has no `client_secret_wo_version`: the first apply sets it and sends the secret once.
-
 {{ codefile "shell" .ImportFile }}
 
 Or with an `import` block and the resource identity (Terraform 1.12 or later):
 
 {{ tffile .ImportIdentityConfigFile }}
+
+After an import, state has no `client_secret_wo_version`: the first apply sets it and sends the secret once.
 
 {{ .IdentitySchemaMarkdown | trimspace }}

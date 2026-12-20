@@ -1,4 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>getauthproxy/.github"]
+  "extends": ["github>getauthproxy/.github"],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Go tools run with `go run <module>[/cmd/<tool>]@<version>` (tfplugindocs, govulncheck)",
+      "managerFilePatterns": ["/(^|/)Makefile$/", "/^\\.github/workflows/.+\\.ya?ml$/"],
+      "matchStrings": ["go run (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"],
+      "datasourceTemplate": "go"
+    }
+  ]
 }

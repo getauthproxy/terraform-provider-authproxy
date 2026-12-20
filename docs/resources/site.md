@@ -14,7 +14,7 @@ A site: a `<slug>.on.authproxy.app` address in front of a backend (or an app ser
 ```terraform
 resource "authproxy_access_policy" "staff" {
   name  = "Staff"
-  rules = { domains = ["acme.com"] }
+  rules = { domains = ["example.com"] }
 }
 
 # A web app in front of a backend reachable from the internet.

@@ -12,7 +12,6 @@ description: |-
 ## Example Usage
 
 {{ tffile .ExampleFile }}
-{{- if not (or (eq .Name "authproxy_organization") (eq .Name "authproxy_workload_identity_presets")) }}
 
 ## Behaviour
 
@@ -25,6 +24,5 @@ description: |-
   return it). The built-in identity providers (`google`, `github`, `microsoft`) have no settings to read.
 - A customer organization you can only view as an AuthProxy operator is refused: its configuration never goes into a
   state file.
-{{- end }}
 
 {{ .SchemaMarkdown | trimspace }}

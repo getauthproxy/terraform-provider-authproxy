@@ -26,7 +26,7 @@ resource "authproxy_mcp_server" "wiki" {
 
 resource "authproxy_access_policy" "editors" {
   name  = "Wiki editors"
-  rules = { emails = ["ada@acme.com", "grace@acme.com"] }
+  rules = { emails = ["ada@example.com", "grace@example.com"] }
 }
 
 resource "authproxy_site_mcp_server" "wiki" {
@@ -47,7 +47,7 @@ resource "authproxy_site_mcp_server" "wiki" {
 - Changing the site or the key replaces the attachment; its settings change in place by attaching again. Detached
   outside Terraform: the next plan attaches it again.
 - A create never takes over an attachment made outside Terraform: it fails and names the `terraform import` command.
-- Order and other rules shared by every attachment: see the *Site attachments* guide.
+- Order and other rules shared by every attachment: see the [Site attachments](../guides/site-attachments) guide.
 - MCP sites only. `namespace`, `enabled`, `required_scope_override` and `tool_filter_override` change in place.
 - `tool_rules`: the whole list; not set = none (the plan warns when that removes rules AuthProxy holds). They never lag
   behind an attachment that serves: a new attachment with rules is attached disabled, given its rules, then enabled; on
@@ -60,7 +60,7 @@ resource "authproxy_site_mcp_server" "wiki" {
 ### Required
 
 - `mcp_server` (String) The MCP server's (or REST API's) slug. Changing it replaces the attachment.
-- `site` (String) The site's slug. Changing it moves the attachment (detach, then attach to the new site).
+- `site` (String) The site's slug. Changing it replaces the attachment.
 
 ### Optional
 

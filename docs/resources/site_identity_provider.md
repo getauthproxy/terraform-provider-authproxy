@@ -12,6 +12,23 @@ Offers an identity provider on a site's sign-in page. A web site keeps at least 
 ## Example Usage
 
 ```terraform
+variable "okta_client_secret" {
+  type      = string
+  sensitive = true
+  ephemeral = true
+}
+
+# The organization's OIDC provider attached below.
+resource "authproxy_identity_provider" "okta" {
+  slug                     = "okta"
+  name                     = "Okta"
+  issuer                   = "https://sso.example.com"
+  client_id                = "0oa1b2c3d4"
+  client_secret_wo         = var.okta_client_secret
+  client_secret_wo_version = 1
+  scopes                   = "openid email profile groups"
+}
+
 resource "authproxy_site" "admin" {
   slug        = "admin"
   name        = "Admin panel"
@@ -34,7 +51,7 @@ resource "authproxy_site_identity_provider" "github" {
 # An organization OIDC provider.
 resource "authproxy_site_identity_provider" "okta" {
   site              = authproxy_site.admin.slug
-  identity_provider = "okta"
+  identity_provider = authproxy_identity_provider.okta.slug
 }
 ```
 
@@ -43,7 +60,7 @@ resource "authproxy_site_identity_provider" "okta" {
 - Changing the site or the key replaces the attachment; its settings change in place by attaching again. Detached
   outside Terraform: the next plan attaches it again.
 - A create never takes over an attachment made outside Terraform: it fails and names the `terraform import` command.
-- Order and other rules shared by every attachment: see the *Site attachments* guide.
+- Order and other rules shared by every attachment: see the [Site attachments](../guides/site-attachments) guide.
 - The built-in identity providers a new site starts with (`initial_identity_providers` on `authproxy_site`) are adopted
   by a create.
 - Order is the order of the sign-in buttons; it is not managed by Terraform (set it in the dashboard).
@@ -59,7 +76,7 @@ resource "authproxy_site_identity_provider" "okta" {
 ### Required
 
 - `identity_provider` (String) The identity provider's slug: a built-in (`google`, `github`, `microsoft`) or the organization's own. Changing it replaces the attachment.
-- `site` (String) The site's slug. Changing it moves the attachment (detach, then attach to the new site).
+- `site` (String) The site's slug. Changing it replaces the attachment.
 
 ### Optional
 

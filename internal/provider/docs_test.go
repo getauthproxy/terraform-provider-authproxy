@@ -2,8 +2,12 @@ package provider
 
 import (
 	"context"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -117,6 +121,34 @@ func dataSourceDescriptions(out map[string]string, prefix string, attrs map[stri
 			dataSourceDescriptions(out, at, n.NestedObject.Attributes)
 		case dschema.MapNestedAttribute:
 			dataSourceDescriptions(out, at, n.NestedObject.Attributes)
+		}
+	}
+}
+
+// The public pages (docs/, generated from templates/ and examples/) and the README don't point at AuthProxy's internal
+// design records or its private repository either.
+func TestPublicDocsNameNothingInternal(t *testing.T) {
+	internal := regexp.MustCompile(`ADR-\d+|(?i)\bmonorepo\b`)
+	root := filepath.Join("..", "..")
+	files := []string{filepath.Join(root, "README.md")}
+	for _, dir := range []string{"docs", "templates", "examples"} {
+		must(t, filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				files = append(files, p)
+			}
+			return err
+		}))
+	}
+	if len(files) < 50 {
+		t.Fatalf("only %d files walked", len(files))
+	}
+	for _, f := range files {
+		raw, err := os.ReadFile(f)
+		must(t, err)
+		for i, line := range strings.Split(string(raw), "\n") {
+			if m := internal.FindString(line); m != "" {
+				t.Errorf("%s:%d names %q", f, i+1, m)
+			}
 		}
 	}
 }

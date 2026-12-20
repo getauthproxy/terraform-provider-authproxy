@@ -51,7 +51,7 @@ Terraform Registry reads it from each release): never edit it by hand. It comes 
   `terraform validate` against the built provider (an end-to-end test).
 
 ```sh
-make docs         # regenerate docs/ (needs terraform on PATH)
+make docs         # regenerate docs/ (needs terraform on PATH; `make fmt` / `fmt-check` skip examples/ without it)
 make docs-check   # what CI runs: fails when docs/ differs from what make docs generates
 ```
 

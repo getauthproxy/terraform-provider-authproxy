@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -30,6 +31,7 @@ func TestEveryTypeHasAnExample(t *testing.T) {
 				t.Errorf("%s: no example %s", m.TypeName, file)
 			}
 		}
+		checkImportAddresses(t, m.TypeName)
 	}
 	for _, f := range p.DataSources(ctx) {
 		m := &datasource.MetadataResponse{}
@@ -94,4 +96,38 @@ func exampleDirs(t *testing.T) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+var (
+	resourceBlockRE = regexp.MustCompile(`(?m)^resource "([a-z0-9_]+)" "([a-z0-9_]+)"`)
+	importShRE      = regexp.MustCompile(`terraform import '?([a-z0-9_]+)\.([a-z0-9_]+)'?`)
+	importToRE      = regexp.MustCompile(`(?m)^\s*to\s*=\s*([a-z0-9_]+)\.([a-z0-9_]+)\s*$`)
+)
+
+// checkImportAddresses: the address in import.sh and the import block's `to` (terraform validate doesn't resolve an
+// import's target against the configuration) are a resource of this type that resource.tf declares.
+func checkImportAddresses(t *testing.T, typeName string) {
+	t.Helper()
+	dir := filepath.Join(examplesDir, "resources", typeName)
+	read := func(name string) string {
+		raw, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			return ""
+		}
+		return string(raw)
+	}
+	declared := map[string]bool{}
+	for _, m := range resourceBlockRE.FindAllStringSubmatch(read("resource.tf"), -1) {
+		declared[m[1]+"."+m[2]] = true
+	}
+	for file, re := range map[string]*regexp.Regexp{"import.sh": importShRE, "import-by-identity.tf": importToRE} {
+		ms := re.FindAllStringSubmatch(read(file), -1)
+		if len(ms) != 1 {
+			t.Errorf("%s/%s: want one import address, found %d", typeName, file, len(ms))
+			continue
+		}
+		if addr := ms[0][1] + "." + ms[0][2]; ms[0][1] != typeName || !declared[addr] {
+			t.Errorf("%s/%s: imports %s, which resource.tf doesn't declare as a %s", typeName, file, addr, typeName)
+		}
+	}
 }

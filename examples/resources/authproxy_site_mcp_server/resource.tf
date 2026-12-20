@@ -12,7 +12,7 @@ resource "authproxy_mcp_server" "wiki" {
 
 resource "authproxy_access_policy" "editors" {
   name  = "Wiki editors"
-  rules = { emails = ["ada@acme.com", "grace@acme.com"] }
+  rules = { emails = ["ada@example.com", "grace@example.com"] }
 }
 
 resource "authproxy_site_mcp_server" "wiki" {

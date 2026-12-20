@@ -7,7 +7,7 @@ variable "okta_client_secret" {
 resource "authproxy_identity_provider" "okta" {
   slug      = "okta"
   name      = "Okta"
-  issuer    = "https://acme.okta.com"
+  issuer    = "https://sso.example.com"
   client_id = "0oa1b2c3d4"
 
   # Write-only: never stored in state. Bump the version to send a new secret.

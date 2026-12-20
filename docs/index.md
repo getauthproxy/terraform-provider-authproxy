@@ -22,8 +22,10 @@ terraform plan
 ```
 
 - The provider runs `authproxy auth print-access-token --format json` (CLI 0.5.0 or later), always naming the
-  environment and profile it was configured with: the CLI's own `AUTHPROXY_ENV` / `AUTHPROXY_PROFILE` from your shell
-  never reach it, and a token for another environment or profile is refused.
+  environment and profile explicitly: `environment` and `profile` in the provider block, else `AUTHPROXY_ENV` /
+  `AUTHPROXY_PROFILE` from your shell, else `prod` / `default`. The resolved values are passed to the CLI as
+  arguments (`--staging`, `--profile`; the CLI doesn't read those variables itself here), and a token for another
+  environment or profile is refused.
 - The CLI refreshes the token under a lock and stays the only program that reads or writes its credentials file.
 - A plan needs a read sign-in; an apply needs a write one (`authproxy login` without `--read-only`). What you can change
   is what your role allows in the dashboard.
@@ -60,7 +62,7 @@ Terraform 1.12.
 - A secret you give (an identity provider's client secret, an MCP server's token) is a write-only argument
   (`*_wo`, with a `*_wo_version` counter you bump to send a new value): never stored in state or plan.
 - A secret AuthProxy generates (a site's origin secret, a confidential client's secret, service-account tokens) is
-  never read into state: read it once in the dashboard or with the CLI.
+  never read into state: read or rotate it in the dashboard or with the CLI (each resource's page says how).
 
 ## Compatibility check
 

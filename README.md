@@ -18,10 +18,11 @@ terraform plan
 ```
 
 The provider runs `authproxy auth print-access-token --format json` (CLI 0.5.0 or later), always naming the
-environment and profile it was configured with: the CLI's own `AUTHPROXY_ENV` / `AUTHPROXY_PROFILE` from your shell
-never reach it, and a token for another environment or profile is refused. The CLI refreshes the token under a lock
-and stays the only program that reads or writes its credentials file. A plan needs a read sign-in; an apply needs a
-write one (`authproxy login` without `--read-only`).
+environment and profile explicitly: `environment` and `profile` in the provider block, else `AUTHPROXY_ENV` /
+`AUTHPROXY_PROFILE` from your shell, else `prod` / `default`; the resolved values are passed to the CLI as arguments
+(`--staging`, `--profile`; the CLI doesn't read those variables itself here), and a token for another environment or
+profile is refused. The CLI refreshes the token under a lock and stays the only program that reads or writes its
+credentials file. A plan needs a read sign-in; an apply needs a write one (`authproxy login` without `--read-only`).
 
 There is **no non-interactive sign-in yet**: an unattended CI pipeline can't use this version. Machine and CI
 access (workload identity, no stored secret) comes in a later release.
@@ -80,9 +81,9 @@ tests, which drive the real `terraform` binary (when it is on PATH) against a fa
 
 `internal/provider/required-operations.json` lists every registry operation the provider calls. With
 `AUTHPROXY_TF_CONTRACT_RECORD=<file>` the provider appends, per call, the field names it sent and decoded (no body or
-query value; the concrete path, so the organization's and objects' slugs); AuthProxy's contract run (`make test-terraform-provider`) turns them into its `terraform-contract.json`, which
-fails a dashboard test when the registry removes or renames anything the released provider uses, and checks that this
-list equals the operations the end-to-end tests call.
+query value; the concrete path, so the organization's and objects' slugs). AuthProxy's contract run turns them into a
+snapshot of the API surface the provider uses, so that AuthProxy's own tests fail when it removes or renames anything a
+released provider calls, and checks that this list equals the operations the end-to-end tests call.
 
 ## License
 

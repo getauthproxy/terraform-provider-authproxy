@@ -48,7 +48,7 @@ resource "authproxy_site_tool_rate_limit_policy" "wiki" {
 - Changing the site or the key replaces the attachment; its settings change in place by attaching again. Detached
   outside Terraform: the next plan attaches it again.
 - A create never takes over an attachment made outside Terraform: it fails and names the `terraform import` command.
-- Order and other rules shared by every attachment: see the *Site attachments* guide.
+- Order and other rules shared by every attachment: see the [Site attachments](../guides/site-attachments) guide.
 - `tool`: a federated tool (`<namespace>__<tool>`) or `<namespace>__*`; the namespace must be one of the site's MCP
   servers': reference the `authproxy_site_mcp_server` (its `namespace`), so it is attached first. Changing `policy`
   swaps it in place.
@@ -59,7 +59,7 @@ resource "authproxy_site_tool_rate_limit_policy" "wiki" {
 ### Required
 
 - `policy` (String) The rate-limit policy's slug. Changing it swaps the policy in place.
-- `site` (String) The site's slug. Changing it moves the attachment (detach, then attach to the new site).
+- `site` (String) The site's slug. Changing it replaces the attachment.
 - `tool` (String) A federated tool name (`<namespace>__<tool>`) or `<namespace>__*`; the namespace must be one of the site's MCP servers'. Changing it replaces the attachment.
 
 ### Optional
