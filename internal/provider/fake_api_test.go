@@ -41,6 +41,8 @@ type fakeAPI struct {
 	member bool
 	// operatorView: the caller sees the organization only through the operator view (orgs_list role "operator").
 	operatorView bool
+	// missingOps: operations the fake's operation index leaves out (an older or renamed registry).
+	missingOps map[string]bool
 }
 
 func newFakeAPI(org string) *fakeAPI {
@@ -53,6 +55,9 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	raw, _ := io.ReadAll(r.Body)
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
+	if r.Header.Get(fromProviderHeader) != "" && unlistedOperation(w, r) {
+		return
+	}
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 	if r.URL.Path == "/api/orgs" && r.Method == http.MethodGet {
 		// orgs_list: the caller's organizations (the fake's one; the harness acts as its owner).
@@ -68,6 +73,18 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "workload-identity-presets" && r.Method == http.MethodGet {
 		w.WriteHeader(200)
 		_, _ = io.WriteString(w, fakePresetCatalogue)
+		return
+	}
+	if r.URL.Path == "/api/_manifest" && r.URL.Query().Get("index") == "true" && r.Method == http.MethodGet {
+		// manifest_get's index: the operations this provider calls (the fake implements them).
+		ops := []any{}
+		for _, id := range requiredOperations() {
+			if !f.missingOps[id] {
+				ops = append(ops, map[string]any{"operationId": id})
+			}
+		}
+		w.WriteHeader(200)
+		_ = json.NewEncoder(w).Encode(map[string]any{"openapi": "3.1.0", "info": map[string]any{"x-registry-hash": "fake"}, "operations": ops})
 		return
 	}
 	if len(parts) == 3 && parts[0] == "api" && parts[1] != f.org && parts[2] == "sites" && r.Method == http.MethodGet {

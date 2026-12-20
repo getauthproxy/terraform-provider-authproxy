@@ -121,6 +121,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 			continue
 		}
 		if status < 200 || status > 299 {
+			record(method, path, query, payload, status, nil, nil)
 			e := &APIError{Status: status}
 			var parsed struct {
 				Message string `json:"message"`
@@ -138,6 +139,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 				return fmt.Errorf("decoding AuthProxy's answer to %s %s: %w", method, path, err)
 			}
 		}
+		record(method, path, query, payload, status, data, out)
 		return nil
 	}
 }

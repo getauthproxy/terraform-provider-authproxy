@@ -46,6 +46,10 @@ provider "authproxy" {
 
 Terraform 1.11 or later.
 
+At configure time the provider reads AuthProxy's operation index (`GET /api/_manifest?index=true`): when AuthProxy
+lacks an operation this provider version calls, the plan stops before anything is read or written, naming the
+operations (upgrade the provider when AuthProxy renamed them; pin an earlier version against an older AuthProxy).
+
 ## Resources
 
 ### `authproxy_service_account`
@@ -402,6 +406,12 @@ output "redirect_uri" {
 Go (the version in `go.mod`; `GOTOOLCHAIN=auto` fetches it). `make test` runs the unit tests and the end-to-end
 tests, which drive the real `terraform` binary (when it is on PATH) against a fake AuthProxy API and a fake CLI.
 See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+`internal/provider/required-operations.json` lists every registry operation the provider calls. With
+`AUTHPROXY_TF_CONTRACT_RECORD=<file>` the provider appends, per call, the field names it sent and decoded (no body or
+query value; the concrete path, so the organization's and objects' slugs); AuthProxy's contract run (`make test-terraform-provider`) turns them into its `terraform-contract.json`, which
+fails a dashboard test when the registry removes or renames anything the released provider uses, and checks that this
+list equals the operations the end-to-end tests call.
 
 ## License
 
