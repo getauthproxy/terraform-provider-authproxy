@@ -36,6 +36,19 @@ func TestEndToEndToolRulesAreCheckedInThePlan(t *testing.T) {
 			t.Errorf("%s: want %q (%d):\n%s", c.rules, c.want, code, out)
 		}
 	}
+	twentyOne := strings.TrimSuffix(strings.Repeat(`{ tools = ["a"], policies = ["p"] },`, 21), ",")
+	writeConfig(t, dir, mcpAttachConfig("a-site", "\n  tool_rules = ["+twentyOne+"]"))
+	if code, out := h.tf(dir, "plan", "-input=false"); code == 0 || !strings.Contains(flat(out), "at most 20 per attachment") {
+		t.Errorf("21 rules: want the cap (%d):\n%s", code, out)
+	}
+	var paths []string
+	for i := 0; i < 51; i++ {
+		paths = append(paths, fmt.Sprintf(`{ path = "/p%d", action = "public" }`, i))
+	}
+	writeConfig(t, dir, siteConfig("a-site", "A", "\n  path_rules = ["+strings.Join(paths, ",")+"]"))
+	if code, out := h.tf(dir, "plan", "-input=false"); code == 0 || !strings.Contains(flat(out), "AuthProxy takes at most 50") {
+		t.Errorf("51 path rules: want the cap (%d):\n%s", code, out)
+	}
 	// Accepted: resource-only with every resource, prompts by name.
 	for _, ok := range []string{`{ kinds = ["resource"], tools = ["*"], policies = ["p"] }`, `{ kinds = ["prompt"], tools = ["x"], policies = ["p"] }`,
 		`{ kinds = ["resource"], uris = ["file://"], policies = ["p"] }`} {
