@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -30,7 +31,8 @@ import (
 // MCP Apps / ID-JAG off when it leaves mcp / web; to web, after the backend, which must then be an origin), the backend or
 // the tunnel, session, client registration, identity assertion, the three switches, and `enabled` last when it turns the
 // site on. A write refused right after the create deletes the new site (nothing is kept in state). Not here: backend authentication and Code Mode (they can depend on attachments, which
-// depend on the site), path rules and tool rules (ADR-067 §16, later PRs); attachments are their own resources.
+// depend on the site: their own resources, ADR-067 §16) and tool rules (on
+// authproxy_site_mcp_server); attachments are their own resources.
 
 var (
 	backendURLRE = regexp.MustCompile(`^https?://[^\s]+$`)
@@ -88,6 +90,8 @@ type siteModel struct {
 	IDJag                    types.Bool   `tfsdk:"id_jag"`
 	AccessRequests           types.Bool   `tfsdk:"access_requests"`
 	IdentityAssertion        types.Object `tfsdk:"identity_assertion"`
+	PathRules                types.List   `tfsdk:"path_rules"`
+	PublicRequestsPerMinute  types.Int64  `tfsdk:"public_requests_per_minute"`
 	SiteID                   types.String `tfsdk:"site_id"`
 	Subdomain                types.String `tfsdk:"subdomain"`
 	URL                      types.String `tfsdk:"url"`
@@ -120,6 +124,8 @@ type siteView struct {
 	IdentityAssertionMethod string         `json:"identityAssertionMethod"`
 	IdentityAssertionConfig map[string]any `json:"identityAssertionConfig"`
 	Template                *string        `json:"template"`
+	PathRules               []pathRuleView `json:"pathRules"`
+	PublicRequestsPerMinute *float64       `json:"publicRequestsPerMinute"`
 	Tunnel                  *struct {
 		Active       bool    `json:"active"`
 		LocalURLHint *string `json:"localUrlHint"`
@@ -223,6 +229,10 @@ func (r *siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 						MarkdownDescription: "`ES256` or `RS256`; a change re-keys the site."},
 				},
 				MarkdownDescription: "The identity assertion to the backend. Not set: left to AuthProxy (`none`, or the template's)."},
+			"path_rules": pathRulesSchema(),
+			"public_requests_per_minute": schema.Int64Attribute{Optional: true, Computed: true,
+				Default: int64default.StaticInt64(defaultPublicRequestsPerMinute), Validators: []validator.Int64{int64Range{1, 10000}},
+				MarkdownDescription: "Per-IP limit on public paths, requests per minute (1-10000, default 120)."},
 			"site_id":   schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "AuthProxy's internal id."},
 			"subdomain": schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "The site's subdomain."},
 			"url":       schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "The site's address."},
@@ -280,7 +290,9 @@ func (r *siteResource) ValidateConfig(ctx context.Context, req resource.Validate
 	}
 	// The rules AuthProxy applies, checked here so a create rarely stops half-way (a refused write after the create
 	// deletes the new site).
-	if siteType, ok := configuredSiteType(c); ok {
+	siteType, typeKnown := configuredSiteType(c)
+	validatePathRules(c.PathRules, siteType, typeKnown, c.BackendURL, &resp.Diagnostics)
+	if typeKnown {
 		if known(c.BackendURL) && siteType == "web" && hasPath(c.BackendURL.ValueString()) {
 			resp.Diagnostics.AddAttributeError(path.Root("backend_url"), "A web site's backend is an origin",
 				"A web site's backend_url must be an origin, with no path (a path is for mcp and api sites).")
@@ -349,8 +361,16 @@ func configuredSiteType(c siteModel) (string, bool) {
 }
 
 func hasPath(raw string) bool {
+	p := urlPath(raw)
+	return p != "" && p != "/"
+}
+
+func urlPath(raw string) string {
 	u, err := url.Parse(raw)
-	return err == nil && u.Path != "" && u.Path != "/"
+	if err != nil {
+		return ""
+	}
+	return u.Path
 }
 
 func (r *siteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
@@ -444,7 +464,72 @@ func (r *siteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 					"with authproxy_site_identity_provider.")
 		}
 	}
+	// Restrict rules AuthProxy holds that this plan removes (an unset path_rules clears them, typically after an import).
+	if !replaced && !plan.PathRules.IsUnknown() {
+		if gone := removedRules(pathRulesBody(state.PathRules), pathRulesBody(plan.PathRules), func(r pathRule) bool { return r.Action == "restrict" },
+			func(r pathRule) string { return r.Path }); len(gone) > 0 {
+			resp.Diagnostics.AddAttributeWarning(path.Root("path_rules"), "Restrict rules will be removed",
+				fmt.Sprintf("This plan removes the restrict rules of %s, which AuthProxy holds now: those paths will need only "+
+					"the site's own access policies. path_rules not set means none; add them to the configuration to keep them.",
+					strings.Join(gone, ", ")))
+		}
+	}
+	// A base path move with new restrict rules under the old base path: AuthProxy refuses those until the backend has
+	// moved, so they are unrestricted between the two writes.
+	if !replaced && known(plan.BackendURL) && !plan.PathRules.IsUnknown() && plan.Tunnel.IsNull() &&
+		urlPath(plan.BackendURL.ValueString()) != urlPath(state.BackendURL.ValueString()) {
+		var late []string
+		for _, r := range removedRules(pathRulesBody(plan.PathRules), pathRulesBody(state.PathRules),
+			func(r pathRule) bool { return r.Action == "restrict" && underBase(r.Path, apiBase(*state)) }, func(r pathRule) string { return r.Path }) {
+			late = append(late, r)
+		}
+		if len(late) > 0 {
+			resp.Diagnostics.AddAttributeWarning(path.Root("path_rules"), "New restrict rules apply after the backend moves",
+				fmt.Sprintf("AuthProxy refuses %s while the backend base path is %s, so these restrict rules are written after "+
+					"backend_url: between the two writes those paths need only the site's own access policies. To avoid the gap, "+
+					"turn the site off (enabled = false) for this apply, or move the backend first.", strings.Join(late, ", "), apiBase(*state)))
+		}
+	}
 	resp.Diagnostics.Append(resp.Plan.Set(ctx, &plan)...)
+}
+
+// apiBase: an api site's backend base path, lower case, without its trailing / ("" for none or another type).
+func apiBase(m siteModel) string {
+	if m.SiteType.ValueString() != "api" || !known(m.BackendURL) || !hasPath(m.BackendURL.ValueString()) {
+		return ""
+	}
+	return strings.ToLower(strings.TrimRight(urlPath(m.BackendURL.ValueString()), "/"))
+}
+
+// underBase: a rule path the base path would make AuthProxy refuse (path-rules.ts: relative paths only).
+func underBase(rulePath, base string) bool {
+	p := strings.ToLower(strings.TrimPrefix(rulePath, "="))
+	return base != "" && (p == base || strings.HasPrefix(p, base+"/"))
+}
+
+// removedRules: the labels of the held rules (those keep() selects) that the planned list doesn't have, compared in
+// AuthProxy's normal form.
+func removedRules[T any](held, planned []T, keep func(T) bool, label func(T) string) []string {
+	canon := func(r T) string {
+		switch v := any(r).(type) {
+		case pathRule:
+			return canonicalPathRules([]pathRule{v})
+		case toolRule:
+			return canonicalToolRules([]toolRule{v})
+		}
+		return ""
+	}
+	want := map[string]bool{}
+	for _, r := range planned {
+		want[canon(r)] = true
+	}
+	var out []string
+	for _, r := range held {
+		if keep(r) && !want[canon(r)] {
+			out = append(out, label(r))
+		}
+	}
+	return out
 }
 
 func cfgOrDefaultProviders(v types.Set) types.Set {
@@ -507,6 +592,8 @@ func (m *siteModel) fromView(org string, v siteView) {
 	m.IDJag = types.BoolValue(v.IDJag)
 	m.AccessRequests = types.BoolValue(v.AccessRequests)
 	m.IdentityAssertion = assertionFromView(v)
+	m.PathRules = pathRulesValue(v.PathRules, m.PathRules)
+	m.PublicRequestsPerMinute = num(v.PublicRequestsPerMinute, defaultPublicRequestsPerMinute)
 	m.SiteID = types.StringValue(v.ID)
 	m.Subdomain = types.StringValue(v.Subdomain)
 	m.URL = str(v.URL)
@@ -587,7 +674,32 @@ func (r *siteResource) writes(plan, cur siteModel) []siteWrite {
 	case !plan.Tunnel.IsNull() && !objString(plan.Tunnel, "local_url_hint").Equal(objString(cur.Tunnel, "local_url_hint")):
 		add(http.MethodPatch, "tunnel", map[string]any{"localUrlHint": nullable(objString(plan.Tunnel, "local_url_hint"))})
 	case plan.Tunnel.IsNull() && known(plan.BackendURL) && (!cur.Tunnel.IsNull() || plan.BackendURL.ValueString() != cur.BackendURL.ValueString()):
+		// Path rules match what the backend receives (the base path removed): moving the base path with new restrict
+		// rules would leave the new paths unrestricted between the two writes. The held rules plus the new restrict
+		// rules go first, the final list after the backend (#12 review).
+		if !plan.PathRules.IsUnknown() && urlPath(plan.BackendURL.ValueString()) != urlPath(cur.BackendURL.ValueString()) {
+			held := pathRulesBody(cur.PathRules)
+			union := append([]pathRule{}, held...)
+			for _, r := range pathRulesBody(plan.PathRules) {
+				// AuthProxy refuses a path under the current base path (the plan warns about those).
+				if r.Action == "restrict" && !underBase(r.Path, apiBase(cur)) &&
+					len(removedRules([]pathRule{r}, held, func(pathRule) bool { return true }, func(pathRule) string { return "" })) > 0 {
+					union = append(union, r)
+				}
+			}
+			if len(union) > len(held) {
+				add(http.MethodPatch, "path-rules", map[string]any{"rules": union})
+			}
+		}
 		add(http.MethodPatch, "backend", map[string]any{"backendUrl": plan.BackendURL.ValueString()})
+	}
+	if !plan.PathRules.IsUnknown() && (canonicalPathRules(pathRulesBody(plan.PathRules)) != canonicalPathRules(pathRulesBody(cur.PathRules)) ||
+		(known(plan.PublicRequestsPerMinute) && !plan.PublicRequestsPerMinute.Equal(cur.PublicRequestsPerMinute))) {
+		b := map[string]any{"rules": pathRulesBody(plan.PathRules)}
+		if known(plan.PublicRequestsPerMinute) {
+			b["publicRequestsPerMinute"] = plan.PublicRequestsPerMinute.ValueInt64()
+		}
+		add(http.MethodPatch, "path-rules", b)
 	}
 	if !plan.SessionDuration.Equal(cur.SessionDuration) || !plan.SessionRefresh.Equal(cur.SessionRefresh) ||
 		!plan.SessionMaxLifetime.Equal(cur.SessionMaxLifetime) || !plan.AttributeMaxAge.Equal(cur.AttributeMaxAge) {
@@ -671,10 +783,17 @@ func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, c
 	ws := r.writes(*plan, current)
 	if t := writeIndex(ws, "type"); t >= 0 {
 		// Turning the site off comes first; to web, the backend before the type (AuthProxy refuses web while the stored
-		// backend has a path); otherwise the type before the backend (a web site's backend can't have a path).
+		// backend has a path); otherwise the type before the backend (a web site's backend can't have a path). To mcp, the
+		// path rules before the type (AuthProxy refuses mcp while the site has some).
 		first := append([]siteWrite{}, ws[:t]...)
 		if b := writeIndex(ws, "backend"); b >= 0 && plan.SiteType.ValueString() == "web" {
+			if b > t+1 && ws[b-1].segment == "path-rules" {
+				first = append(first, ws[b-1]) // the held + new restrict rules, before the backend moves
+			}
 			first = append(first, ws[b])
+		}
+		if p := writeIndex(ws, "path-rules"); p >= 0 && plan.SiteType.ValueString() == "mcp" {
+			first = append(first, ws[p])
 		}
 		for _, w := range append(first, ws[t]) {
 			if err := run(w); err != nil {
@@ -773,6 +892,11 @@ func (r *siteResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 		resp.State.RemoveResource(ctx)
 		return
 	}
+	if err == nil {
+		if f := unknownPathRuleField(view.PathRules); f != "" {
+			err = unknownRuleFieldError(f)
+		}
+	}
 	if err != nil {
 		addError(&resp.Diagnostics, "Could not read the site", err)
 		return
@@ -797,6 +921,11 @@ func (r *siteResource) Update(ctx context.Context, req resource.UpdateRequest, r
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
 	cur, err := r.get(ctx, org, slug)
+	if err == nil {
+		if f := unknownPathRuleField(cur.PathRules); f != "" {
+			err = unknownRuleFieldError(f)
+		}
+	}
 	if err != nil {
 		addError(&resp.Diagnostics, "Could not update the site", err)
 		return

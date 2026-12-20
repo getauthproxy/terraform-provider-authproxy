@@ -32,8 +32,8 @@ var siteWrites = map[string]string{
 	"sites_set_enabled":                "enabled",
 	"sites_update_backend_auth":        "later: depends on attachments (token exchange), its own resource",
 	"sites_update_code_mode":           "later: depends on an MCP attachment, its own resource",
-	"sites_update_path_rules":          "later: §16 #10b",
-	"sites_update_mcp_tool_rules":      "later: on authproxy_site_mcp_server, §16 #10b",
+	"sites_update_path_rules":          "path-rules",
+	"sites_update_mcp_tool_rules":      "elsewhere: authproxy_site_mcp_server writes mcp-servers/tool-rules (keyed by the attachment)",
 }
 
 // xResources: the `x-resources` section of the dashboard's OpenAPI document (ADR-067 §5), kept whole in
@@ -196,7 +196,7 @@ func TestSiteWritesCoverTheRegistry(t *testing.T) {
 	}
 	want := map[string]bool{}
 	for _, seg := range siteWrites {
-		if !strings.HasPrefix(seg, "later") {
+		if !strings.HasPrefix(seg, "later") && !strings.HasPrefix(seg, "elsewhere") {
 			want[seg] = true
 		}
 	}

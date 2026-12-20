@@ -29,6 +29,9 @@ func everythingChanged() (siteModel, siteModel) {
 	plan.BackendURL = types.StringValue("https://new.example.com")
 	plan.SessionDuration = types.Int64Value(3600)
 	plan.CimdAllowedHosts = stringSet([]string{"clients.example.com"})
+	plan.PathRules = types.ListValueMust(pathRuleObjectType, []attr.Value{types.ObjectValueMust(pathRuleAttrTypes, map[string]attr.Value{
+		"path": types.StringValue("/health"), "action": types.StringValue("public"), "methods": types.SetNull(types.StringType),
+		"policies": types.SetNull(types.StringType), "ip": types.ObjectNull(requestListAttrTypes), "country": types.ObjectNull(requestListAttrTypes)})})
 	plan.IdentityAssertion = types.ObjectValueMust(identityAssertionAttrTypes, map[string]attr.Value{
 		"method": types.StringValue("signed_jwt"), "header_name": types.StringNull(), "audience": types.StringValue("api://b"),
 		"ttl_seconds": types.Int64Value(60), "algorithm": types.StringNull()})
@@ -54,7 +57,7 @@ func TestSiteWritesAreOrderedAndOnlyWhatChanged(t *testing.T) {
 	}
 	plan, cur := everythingChanged()
 	// Turned off: first (the site stops serving before anything changes); turned on: last.
-	want := []string{"enabled", "type", "tunnel", "session", "client-registration", "identity-assertion", "access-requests", "id-jag", "mcp-apps"}
+	want := []string{"enabled", "type", "tunnel", "path-rules", "session", "client-registration", "identity-assertion", "access-requests", "id-jag", "mcp-apps"}
 	if got := segments(r.writes(plan, cur)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("order:\n got %v\nwant %v", got, want)
 	}
