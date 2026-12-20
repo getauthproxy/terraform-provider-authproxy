@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The `User-Agent` now carries a comment with the platform and whether Terraform runs in CI (`CI`,
+  `TF_IN_AUTOMATION`) or under an AI coding agent: `terraform-provider-authproxy/<v> terraform/<v> (<os>-<arch>[; ci][;
+  agent])`. `DO_NOT_TRACK=1` drops the comment; `TF_APPEND_USER_AGENT` is appended. The README and the provider page
+  describe what is sent ("What the provider sends"); there is no other telemetry.
+
 ## [0.1.0] - 2026-12-20
 
 First release.

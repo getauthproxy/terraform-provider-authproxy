@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -82,6 +83,13 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		rc.statuses[i] = sw.status
 		rc.mu.Unlock()
 	}()
+	if ua := r.Header.Get("User-Agent"); !providerUA.MatchString(ua) {
+		// Every call the provider makes names it, with Terraform's version and the comment (README, "What the
+		// provider sends"); the tests run terraform with TF_IN_AUTOMATION and without DO_NOT_TRACK.
+		sw.WriteHeader(400)
+		_, _ = io.WriteString(sw, `{"message":"unexpected User-Agent `+strings.ReplaceAll(ua, `"`, "'")+`","code":"bad_request"}`)
+		return
+	}
 	if r.Header.Get("Authorization") != "Bearer "+e2eToken {
 		sw.WriteHeader(401)
 		_, _ = io.WriteString(sw, `{"message":"Sign in again","code":"unauthorized"}`)
@@ -99,6 +107,9 @@ func (rc *recorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	rc.inner.ServeHTTP(sw, r)
 }
+
+// providerUA: the User-Agent the harness expects from the provider (useragent.go).
+var providerUA = regexp.MustCompile(`^terraform-provider-authproxy/\S+ terraform/\S+ \([a-z0-9]+-[a-z0-9]+; ci(; agent)?\)`)
 
 // fromProviderHeader marks, for the fake, a request the provider sent (not the harness's own setup calls).
 const fromProviderHeader = "X-Fake-From-Provider"
@@ -235,6 +246,7 @@ exit "$(cat "$d/exit" 2>/dev/null || echo 0)"
 	h.env = append(os.Environ(),
 		"TF_CLI_CONFIG_FILE="+rc,
 		"TF_IN_AUTOMATION=1",
+		"DO_NOT_TRACK=", // the User-Agent check below expects the comment (os/exec keeps the last value)
 		"CHECKPOINT_DISABLE=1",
 		"AUTHPROXY_CLI="+cli,
 		"AUTHPROXY_ORGANIZATION="+h.org,

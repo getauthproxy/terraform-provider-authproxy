@@ -52,6 +52,29 @@ At configure time the provider reads AuthProxy's operation index (`GET /api/_man
 lacks an operation this provider version calls, the plan stops before anything is read or written, naming the
 operations (upgrade the provider when AuthProxy renamed them; pin an earlier version against an older AuthProxy).
 
+## What the provider sends
+
+The provider has no telemetry: no analytics service, no usage pings, no identifier of its own. Besides the API calls
+your configuration needs, the only thing it tells AuthProxy about itself is its `User-Agent` header:
+
+```
+terraform-provider-authproxy/0.2.0 terraform/1.14.3 (linux-amd64; ci; agent)
+```
+
+- `terraform-provider-authproxy/<version> terraform/<version>`: always sent (AuthProxy's firewall refuses requests
+  without a real User-Agent, and the versions tell AuthProxy which releases are still in use).
+- `<os>-<arch>`: the platform the provider binary was built for (`linux-amd64`, `darwin-arm64`, …).
+- `ci`: present when `CI` or `TF_IN_AUTOMATION` is set (to anything but empty, `0` or `false`).
+- `agent`: present when Terraform runs under an AI coding agent, detected from the environment variables those agents
+  set for the commands they run (`AI_AGENT`, `CLAUDECODE`, `CLAUDE_CODE`, `CURSOR_AGENT`, `CODEX_SANDBOX`,
+  `GEMINI_CLI`, `AUGMENT_AGENT`, `OPENCODE_CLIENT`).
+- `TF_APPEND_USER_AGENT`: Terraform's convention for a suffix of your own; appended as is when set.
+
+AuthProxy reads it into its product analytics as a closed set of values (the tool, its `major.minor` version, the
+platform, `ci`, `agent`), never as the raw header; the [privacy policy](https://authproxy.app/privacy) covers it. Set
+`DO_NOT_TRACK=1` (any value but empty, `0` or `false`) to drop the parenthesised part. The AuthProxy CLI the provider
+signs in with sends its own User-Agent, described in [its README](https://github.com/getauthproxy/cli#what-the-cli-sends).
+
 ## Documentation
 
 The reference, generated from the provider's schemas and [examples](examples/), is in [docs/](docs/index.md) and on the
