@@ -7,9 +7,9 @@ second, a module only for a large job we would do worse. Indirect modules come f
 | Module | Version | Why | Alternatives weighed |
 |---|---|---|---|
 | `github.com/hashicorp/terraform-plugin-framework` | v1.19.0 | The provider SDK: Terraform's plugin protocol (gRPC), schemas, plans, state, write-only arguments, resource identity. | The protocol by hand (thousands of lines of gRPC and type conversion); the older SDKv2 (no write-only arguments or identity). |
+| `github.com/hashicorp/terraform-plugin-go` | v0.31.0 | The framework's own protocol types, at the version the framework requires: the data sources import `tftypes` to project a resource's state value onto the data source's type (`projectValue`); the framework doesn't re-export it. Nothing new in the build. | Converting through the framework's `attr.Value` types (a second walk per attribute kind, no gain). |
 
-Pulled in by the framework, not imported directly: `terraform-plugin-go` (the protocol types), `terraform-plugin-log`,
-`go-plugin`, gRPC and protobuf.
+Pulled in by the framework, not imported directly: `terraform-plugin-log`, `go-plugin`, gRPC and protobuf.
 
 Indirect modules raised above the framework's choice (an `// indirect` require in `go.mod`), each with its reason:
 
