@@ -594,6 +594,13 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 			refuse(400, "path_rules_unsupported", "Path rules are for web and api sites.")
 			return true
 		}
+		// path-rules.ts: a token-exchange backend has no user to serve a public path with.
+		for _, x := range rules {
+			if x.(map[string]any)["action"] == "public" && set["backendAuthMethod"] == "token_exchange" {
+				refuse(400, "public_path_token_exchange", "This site's backend uses token exchange, which needs a signed-in user: a public path has none. Use another backend authentication method first.")
+				return true
+			}
+		}
 		views := []any{}
 		base := ""
 		if u, _ := set["backendUrl"].(string); s.siteType == "api" && fakeHasPath(u) {

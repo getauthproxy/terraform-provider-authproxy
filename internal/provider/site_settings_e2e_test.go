@@ -252,21 +252,171 @@ func TestEndToEndSiteBackendAuthImport(t *testing.T) {
 	}
 }
 
-// rotate_version set at create gives the site its own secret; created without it, nothing is rotated.
-func TestEndToEndSiteBackendAuthRotationAtCreate(t *testing.T) {
+// #13 review R2: creating the resource adopts the site (a production one, perhaps): it never rotates, it records
+// rotate_version as the baseline; a later change of rotate_version rotates.
+func TestEndToEndSiteBackendAuthCreateNeverRotates(t *testing.T) {
 	h := newHarness(t)
 	site := testSiteSlug(t, "s")
 	dir := t.TempDir()
-	h.apply(dir, backendAuthConfig(site, `
-  method         = "shared_secret"
-  rotate_version = 7`))
-	if _, b := h.lastRequest("PATCH"); b["rotate"] != true {
-		t.Fatalf("create: %v", b)
+	cfg := func(v int) string {
+		return backendAuthConfig(site, fmt.Sprintf("\n  method         = \"shared_secret\"\n  rotate_version = %d", v))
 	}
-	if st := h.state(dir); !strings.Contains(st, `"rotate_version": 7`) || strings.Contains(st, fakeRevealedSecret) {
+	h.apply(dir, cfg(7))
+	if _, b := h.lastRequest("PATCH"); b["rotate"] != nil {
+		t.Fatalf("create rotated: %v", b)
+	}
+	if h.api != nil && h.api.rotations != 0 {
+		t.Fatalf("rotations: %d", h.api.rotations)
+	}
+	if st := h.state(dir); !strings.Contains(st, `"rotate_version": 7`) {
 		t.Fatalf("state:\n%s", st)
 	}
 	h.noChanges(dir, "after create")
+	// A bump: the plan warns, the apply rotates.
+	writeConfig(t, dir, cfg(8))
+	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(flat(out), "This apply mints a new origin secret for site") {
+		t.Fatalf("want the mint warning (%d):\n%s", code, out)
+	}
+	h.apply(dir, cfg(8))
+	if _, b := h.lastRequest("PATCH"); b["rotate"] != true {
+		t.Fatalf("bump: %v", b)
+	}
+
+	// shared_secret → none (rotate_version bumped there: nothing) → shared_secret with that value: no rotation.
+	writeConfig(t, dir, backendAuthConfig(site, "\n  method         = \"none\"\n  rotate_version = 9"))
+	if _, out := h.tf(dir, "plan", "-input=false"); strings.Contains(flat(out), "mints a new origin secret") {
+		t.Fatalf("no mint warning on none:\n%s", out)
+	}
+	h.apply(dir, backendAuthConfig(site, "\n  method         = \"none\"\n  rotate_version = 9"))
+	writeConfig(t, dir, cfg(9))
+	if _, out := h.tf(dir, "plan", "-input=false"); strings.Contains(flat(out), "mints a new origin secret") {
+		t.Fatalf("no mint warning back on shared_secret:\n%s", out)
+	}
+	h.apply(dir, cfg(9))
+	if _, b := h.lastRequest("PATCH"); b["rotate"] != nil || b["method"] != "shared_secret" {
+		t.Fatalf("back on shared_secret: %v", b)
+	}
+	if h.api != nil && h.api.rotations != 1 {
+		t.Fatalf("rotations: %d", h.api.rotations)
+	}
+
+	// -replace: method none, then adopted again (no rotation).
+	m := h.mark()
+	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false", "-replace=authproxy_site_backend_auth.b"); code != 0 {
+		t.Fatalf("replace (%d):\n%s", code, out)
+	}
+	h.rec.mu.Lock()
+	var sent []string
+	for i := m; i < len(h.rec.requests); i++ {
+		if strings.Contains(h.rec.requests[i], "/backend-auth") {
+			sent = append(sent, fmt.Sprintf("%v/%v", h.rec.bodies[i]["method"], h.rec.bodies[i]["rotate"]))
+		}
+	}
+	h.rec.mu.Unlock()
+	if strings.Join(sent, ",") != "none/<nil>,shared_secret/<nil>" {
+		t.Fatalf("replace sent: %v", sent)
+	}
+}
+
+// #13 review R1: an import has no baseline, so the first apply records the configured rotate_version without rotating.
+func TestEndToEndSiteBackendAuthImportNeverRotates(t *testing.T) {
+	h := newHarness(t)
+	site := testSiteSlug(t, "s")
+	dir := t.TempDir()
+	h.apply(dir, siteConfig(site, site, ""))
+	writeConfig(t, dir, backendAuthConfig(site, "\n  method         = \"shared_secret\"\n  rotate_version = 3"))
+	if code, out := h.tf(dir, "import", "-input=false", "authproxy_site_backend_auth.b", h.org+"/"+site); code != 0 {
+		t.Fatalf("import (%d):\n%s", code, out)
+	}
+	if _, out := h.tf(dir, "plan", "-input=false"); strings.Contains(flat(out), "mints a new origin secret") {
+		t.Fatalf("no mint warning after an import:\n%s", out)
+	}
+	m := h.mark()
+	h.apply(dir, backendAuthConfig(site, "\n  method         = \"shared_secret\"\n  rotate_version = 3"))
+	if got := strings.Join(h.writesSince(m, site), ","); got != "PATCH backend-auth" {
+		t.Fatalf("writes: %s", got)
+	}
+	if _, b := h.lastRequest("PATCH"); b["rotate"] != nil {
+		t.Fatalf("the first apply after the import rotated: %v", b)
+	}
+	h.noChanges(dir, "after the first apply")
+	h.apply(dir, backendAuthConfig(site, "\n  method         = \"shared_secret\"\n  rotate_version = 4"))
+	if _, b := h.lastRequest("PATCH"); b["rotate"] != true {
+		t.Fatalf("a later bump rotates: %v", b)
+	}
+}
+
+// #13 review 3: a destroy (or a move to another site) leaves the old site with no origin credential: the plan says so.
+func TestEndToEndSiteBackendAuthRemovalWarns(t *testing.T) {
+	h := newHarness(t)
+	site := testSiteSlug(t, "s")
+	other := testSiteSlug(t, "t")
+	dir := t.TempDir()
+	two := siteConfig(site, site, "") + strings.Replace(siteConfig(other, other, ""), `"s"`, `"t"`, 1)
+	h.apply(dir, two+`
+resource "authproxy_site_backend_auth" "b" {
+  site   = authproxy_site.s.slug
+  method = "shared_secret"
+}
+`)
+	writeConfig(t, dir, two+`
+resource "authproxy_site_backend_auth" "b" {
+  site   = authproxy_site.t.slug
+  method = "shared_secret"
+}
+`)
+	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(flat(out), "stops receiving its origin credential") ||
+		!strings.Contains(flat(out), site) {
+		t.Fatalf("want the warning for the old site (%d):\n%s", code, out)
+	}
+	writeConfig(t, dir, two)
+	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(flat(out), "stops receiving its origin credential") {
+		t.Fatalf("want the destroy warning (%d):\n%s", code, out)
+	}
+	h.apply(dir, two+`
+resource "authproxy_site_backend_auth" "b" {
+  site   = authproxy_site.s.slug
+  method = "none"
+}
+`)
+	writeConfig(t, dir, two)
+	if _, out := h.tf(dir, "plan", "-input=false"); strings.Contains(flat(out), "stops receiving") {
+		t.Fatalf("no warning when the method is already none:\n%s", out)
+	}
+}
+
+// #13 review 4: public paths and token exchange exclude each other; both refusals say what to change first.
+func TestEndToEndPublicPathsAndTokenExchangeHints(t *testing.T) {
+	h := newHarness(t)
+	site := testSiteSlug(t, "s")
+	dir := t.TempDir()
+	public := "\n  path_rules = [{ path = \"/health\", action = \"public\" }]"
+	cfg := func(siteExtra string) string {
+		return exchangeIdPConfig() + siteConfig(site, site, siteExtra) + oktaAttachment + `
+resource "authproxy_site_backend_auth" "b" {
+  site   = authproxy_site.s.slug
+  method = "token_exchange"
+  token_exchange = {
+    identity_provider = authproxy_site_identity_provider.okta.identity_provider
+    subject           = "idp_token"
+    profile           = "rfc8693"
+    audience          = "api://backend"
+  }
+}
+`
+	}
+	writeConfig(t, dir, cfg(public))
+	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false"); code == 0 || !strings.Contains(flat(out), "public_path_token_exchange") ||
+		!strings.Contains(flat(out), "remove the public path_rules on authproxy_site") {
+		t.Fatalf("want the backend-auth hint (%d):\n%s", code, out)
+	}
+	h.apply(dir, cfg(""))
+	writeConfig(t, dir, cfg(public))
+	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false"); code == 0 || !strings.Contains(flat(out), "public_path_token_exchange") ||
+		!strings.Contains(flat(out), "off token_exchange in an earlier apply") {
+		t.Fatalf("want the path-rules hint (%d):\n%s", code, out)
+	}
+	h.apply(dir, cfg(""))
 }
 
 func codeModeConfig(site, siteType, mode, extra string) string {

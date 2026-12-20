@@ -3,10 +3,10 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -237,6 +237,9 @@ func TestSiteWritesCoverTheRegistry(t *testing.T) {
 	}
 }
 
+// elsewhereRE: "elsewhere: authproxy_<type> writes <segment>" in siteWrites.
+var elsewhereRE = regexp.MustCompile(`^elsewhere: (authproxy_site_[a-z_]+) writes ([a-z/-]+)\b`)
+
 // The site settings that are their own resources (ADR-067 §16) write the segment siteWrites names for them.
 func TestSiteSettingResourcesWriteTheirSegment(t *testing.T) {
 	segments := map[string]string{}
@@ -246,10 +249,11 @@ func TestSiteSettingResourcesWriteTheirSegment(t *testing.T) {
 	}
 	found := 0
 	for op, says := range siteWrites {
-		var typ, seg string
-		if n, _ := fmt.Sscanf(says, "elsewhere: %s writes %s", &typ, &seg); n != 2 || !strings.HasPrefix(typ, "authproxy_site_") {
+		m := elsewhereRE.FindStringSubmatch(says)
+		if m == nil {
 			continue
 		}
+		typ, seg := m[1], m[2]
 		if got, ok := segments[typ]; ok {
 			found++
 			if got != seg {

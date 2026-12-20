@@ -2,6 +2,7 @@ package provider
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -769,6 +770,11 @@ func writeIndex(ws []siteWrite, segment string) int {
 func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, cur siteView) (siteView, error) {
 	run := func(w siteWrite) error {
 		if err := r.data.client.Do(ctx, w.method, r.path(org, cur.Slug, w.segment), nil, w.body, nil); err != nil {
+			var apiErr *client.APIError
+			if errors.As(err, &apiErr) && apiErr.Code == "public_path_token_exchange" {
+				return fmt.Errorf("%s: %w. In Terraform: switch authproxy_site_backend_auth off token_exchange in an earlier "+
+					"apply, then add the public path rules", w.segment, err)
+			}
 			return fmt.Errorf("%s: %w", w.segment, err)
 		}
 		return nil

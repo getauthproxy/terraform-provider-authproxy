@@ -14,8 +14,9 @@ resource "authproxy_site" "admin" {
   backend_url = "https://admin.internal.example.com"
 }
 
-# The site's own origin secret, in a custom header. Bump rotate_version to mint a new one; read it on the site's
-# Backend settings page in the dashboard and give it to the backend (it is never in Terraform's state).
+# The site's origin secret, in a custom header. Adding this resource never rotates the secret; bump rotate_version
+# later to mint a new one, then read it on the site's Backend settings page in the dashboard and give it to the backend
+# (it is never in Terraform's state).
 resource "authproxy_site_backend_auth" "admin" {
   site           = authproxy_site.admin.slug
   method         = "shared_secret"

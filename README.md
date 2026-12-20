@@ -296,11 +296,17 @@ resource "authproxy_site_code_mode" "tools" {
   the site's attachments, which depend on the site. Create adopts what the site holds; import by id or identity.
 - `authproxy_site_backend_auth`: `method` `none`, `shared_secret` (`header_name`, `X-AuthProxy-Secret` when not set) or
   `token_exchange` (the `token_exchange` block, as on `authproxy_mcp_server`). A new site sends the organization's
-  origin secret. The secret is never in state: changing (or setting) `rotate_version` mints a new one, which you read on
-  the site's Backend settings page in the dashboard (Reveal) and give the backend; the old one stops at once. Token
-  exchange of the users' IdP tokens (`subject = "idp_token"`) needs the identity provider attached to the site for
-  sign-in: reference that `authproxy_site_identity_provider` (or `depends_on`), so it is attached first and detached
-  last. Destroy sets the method to `none`: the backend then gets no origin credential from AuthProxy.
+  origin secret. The secret is never in state. `rotate_version` is a counter you bump to rotate: adding the resource (or
+  importing it) never rotates, it records the value; each later change mints a new secret (the plan warns), which you
+  read on the site's Backend settings page in the dashboard (Reveal) and give the backend; the old one stops at once. A
+  change while the method isn't `shared_secret` does nothing, and switching to `shared_secret` later doesn't rotate
+  either. Token exchange of the users' IdP tokens (`subject = "idp_token"`) needs the identity provider attached to the
+  site for sign-in: reference that `authproxy_site_identity_provider` (or `depends_on`), so it is attached first and
+  detached last. Token exchange and public paths exclude each other: going from one to the other takes two applies
+  (remove the public `path_rules` first, or switch off `token_exchange` first).
+- Destroying it (or moving it to another site) sets the old site's method to `none`: its backend then gets no origin
+  credential from AuthProxy, and the plan warns. To stop managing it without that reset:
+  `removed { from = authproxy_site_backend_auth.admin  lifecycle { destroy = false } }`.
 - `authproxy_site_code_mode`: `off`, `opt_in`, `default_on` or `enforced`. Anything but `off` needs an `mcp` site with an
   MCP server or REST API attached and on (depend on that `authproxy_site_mcp_server`) and an organization where a user
   has signed in once (or raised limits). Destroy sets it to `off`.

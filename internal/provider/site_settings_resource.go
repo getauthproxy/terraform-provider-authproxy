@@ -184,10 +184,11 @@ func (r *siteBackendAuthResource) Schema(_ context.Context, _ resource.SchemaReq
 	attrs["header_name"] = schema.StringAttribute{Optional: true, Validators: []validator.String{matches(headerNameRE, "an HTTP header name")},
 		MarkdownDescription: "`shared_secret`: the header carrying the secret (`X-AuthProxy-Secret` when not set)."}
 	attrs["rotate_version"] = schema.Int64Attribute{Optional: true,
-		MarkdownDescription: "`shared_secret`: change it (or set it) to give the site a new secret. Set on create, the site gets its " +
-			"own secret in place of the one it was made with (the organization's). The secret is never in Terraform's state: " +
-			"read it on the site's Backend settings page in the dashboard (Reveal) and configure the backend with it. A " +
-			"rotation stops the old secret at once. No effect with the other methods."}
+		MarkdownDescription: "`shared_secret`: a counter you bump to rotate the site's secret. Adding the resource (or importing it) " +
+			"never rotates: the value is recorded as the baseline, and each later change mints a new secret (the plan warns). " +
+			"The secret is never in Terraform's state: read it on the site's Backend settings page in the dashboard (Reveal) " +
+			"and configure the backend with it; the old one stops at once. A change while the method isn't `shared_secret` " +
+			"does nothing, and switching to `shared_secret` later doesn't rotate either."}
 	attrs["token_exchange"] = exchangeTargetAttribute("`token_exchange`: what to ask the identity provider for (ADR-033). With "+
 		"`subject = \"idp_token\"`, the identity provider must keep users' tokens and be attached to the site for sign-in: make "+
 		"this resource depend on that `authproxy_site_identity_provider`.", "backend")
@@ -265,11 +266,76 @@ func (m *siteBackendAuthModel) fromView(v siteView) {
 // backendAuthError: AuthProxy's refusal, with what to do in Terraform.
 func backendAuthError(err error) error {
 	var apiErr *client.APIError
-	if errors.As(err, &apiErr) && apiErr.Code == "token_exchange_unavailable" {
+	if !errors.As(err, &apiErr) {
+		return err
+	}
+	switch apiErr.Code {
+	case "token_exchange_unavailable":
 		return fmt.Errorf("%w. In Terraform: attach the identity provider with an `authproxy_site_identity_provider` and make "+
 			"this resource depend on it (reference it, or `depends_on`)", err)
+	case "public_path_token_exchange":
+		return fmt.Errorf("%w. In Terraform: remove the public path_rules on authproxy_site first, in an earlier apply, then "+
+			"switch to token_exchange", err)
 	}
 	return err
+}
+
+// noBaselineKey: private state set by an import. The imported state has no rotate_version, so the first apply records
+// the configured one as the baseline instead of reading it as a bump (#13 review R1).
+const noBaselineKey = "rotate_version_no_baseline"
+
+// rotates: whether this update mints a new shared secret. Only a change of rotate_version on an existing baseline does:
+// never a create (it adopts the site, ADR-067 §16 / #13 review R2), never the first apply after an import.
+func rotates(ctx context.Context, private privateGetter, plan, state siteBackendAuthModel) bool {
+	if plan.Method.ValueString() != "shared_secret" || !isKnown(plan.RotateVersion) || plan.RotateVersion.Equal(state.RotateVersion) {
+		return false
+	}
+	if state.RotateVersion.IsNull() && private != nil {
+		if v, _ := private.GetKey(ctx, noBaselineKey); len(v) > 0 {
+			return false
+		}
+	}
+	return true
+}
+
+// ModifyPlan: the organization, and warnings for what an apply does to the backend: a minted secret (the backend's
+// current one stops matching), or a site left with no origin credential (destroy, or a move to another site).
+func (r *siteBackendAuthResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	r.siteSettingBase.ModifyPlan(ctx, req, resp)
+	if req.State.Raw.IsNull() || resp.Diagnostics.HasError() {
+		return
+	}
+	var state siteBackendAuthModel
+	if resp.Diagnostics.Append(req.State.Get(ctx, &state)...); resp.Diagnostics.HasError() {
+		return
+	}
+	noCredential := func(site string) {
+		if state.Method.ValueString() == "none" {
+			return
+		}
+		resp.Diagnostics.AddWarning("Site "+site+" will send no origin credential",
+			fmt.Sprintf("This apply sets the backend authentication of site %q to none: its backend stops receiving its origin "+
+				"credential, and if it checks it, it will refuse every request. To stop managing it with Terraform without a "+
+				"reset, remove the resource from the configuration with a `removed { from = ... lifecycle { destroy = false } }` block.", site))
+	}
+	if req.Plan.Raw.IsNull() {
+		noCredential(state.Site.ValueString())
+		return
+	}
+	var plan siteBackendAuthModel
+	if resp.Diagnostics.Append(resp.Plan.Get(ctx, &plan)...); resp.Diagnostics.HasError() {
+		return
+	}
+	if !plan.Site.IsUnknown() && !plan.Organization.IsUnknown() && (!plan.Site.Equal(state.Site) || !plan.Organization.Equal(state.Organization)) {
+		noCredential(state.Site.ValueString())
+		return
+	}
+	if rotates(ctx, req.Private, plan, state) {
+		resp.Diagnostics.AddAttributeWarning(path.Root("rotate_version"), "A new origin secret",
+			fmt.Sprintf("This apply mints a new origin secret for site %q; the backend's current secret stops matching "+
+				"immediately: read the new one in the dashboard (the site's Backend settings, Reveal) and give it to the backend.",
+				plan.Site.ValueString()))
+	}
 }
 
 func (r *siteBackendAuthResource) apply(ctx context.Context, plan *siteBackendAuthModel, rotate bool, st *tfsdk.State,
@@ -296,7 +362,8 @@ func (r *siteBackendAuthResource) Create(ctx context.Context, req resource.Creat
 	if resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...); resp.Diagnostics.HasError() {
 		return
 	}
-	r.apply(ctx, &plan, isKnown(plan.RotateVersion), &resp.State, resp.Identity, &resp.Diagnostics, "Could not set the backend authentication")
+	// Never a rotation: creating the resource adopts the site's current secret; rotate_version is the baseline.
+	r.apply(ctx, &plan, false, &resp.State, resp.Identity, &resp.Diagnostics, "Could not set the backend authentication")
 }
 
 func (r *siteBackendAuthResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -306,8 +373,10 @@ func (r *siteBackendAuthResource) Update(ctx context.Context, req resource.Updat
 	if resp.Diagnostics.HasError() {
 		return
 	}
-	rotate := isKnown(plan.RotateVersion) && !plan.RotateVersion.Equal(state.RotateVersion)
-	r.apply(ctx, &plan, rotate, &resp.State, resp.Identity, &resp.Diagnostics, "Could not update the backend authentication")
+	r.apply(ctx, &plan, rotates(ctx, req.Private, plan, state), &resp.State, resp.Identity, &resp.Diagnostics, "Could not update the backend authentication")
+	if !resp.Diagnostics.HasError() && isKnown(plan.RotateVersion) {
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, noBaselineKey, nil)...) // the baseline is recorded now
+	}
 }
 
 func (r *siteBackendAuthResource) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -336,6 +405,13 @@ func (r *siteBackendAuthResource) Delete(ctx context.Context, req resource.Delet
 		return
 	}
 	r.reset(ctx, &resp.Diagnostics, org, site, map[string]any{"method": "none"})
+}
+
+func (r *siteBackendAuthResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
+	r.siteSettingBase.ImportState(ctx, req, resp)
+	if !resp.Diagnostics.HasError() {
+		resp.Diagnostics.Append(resp.Private.SetKey(ctx, noBaselineKey, []byte(`{"imported":true}`))...)
+	}
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
