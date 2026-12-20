@@ -241,11 +241,32 @@ func TestEndToEndSiteBackendAuthImport(t *testing.T) {
 		}
 	}
 
-	// The site deleted outside Terraform: the setting goes with it, and the plan makes both again.
+	// The site deleted outside Terraform: the setting goes with it, and the plan makes both again; a destroy that didn't
+	// see it go succeeds.
 	h.mustCall(http.MethodDelete, h.path("sites/"+site+"?confirm="+site), nil)
 	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 2 || !strings.Contains(out, "2 to add") {
 		t.Fatalf("want both re-created (%d):\n%s", code, out)
 	}
+	if code, out := h.tf(dir, "destroy", "-auto-approve", "-input=false", "-refresh=false"); code != 0 {
+		t.Fatalf("destroy of a site already gone (%d):\n%s", code, out)
+	}
+}
+
+// rotate_version set at create gives the site its own secret; created without it, nothing is rotated.
+func TestEndToEndSiteBackendAuthRotationAtCreate(t *testing.T) {
+	h := newHarness(t)
+	site := testSiteSlug(t, "s")
+	dir := t.TempDir()
+	h.apply(dir, backendAuthConfig(site, `
+  method         = "shared_secret"
+  rotate_version = 7`))
+	if _, b := h.lastRequest("PATCH"); b["rotate"] != true {
+		t.Fatalf("create: %v", b)
+	}
+	if st := h.state(dir); !strings.Contains(st, `"rotate_version": 7`) || strings.Contains(st, fakeRevealedSecret) {
+		t.Fatalf("state:\n%s", st)
+	}
+	h.noChanges(dir, "after create")
 }
 
 func codeModeConfig(site, siteType, mode, extra string) string {
