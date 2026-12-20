@@ -24,8 +24,8 @@ type entityIdentityModel struct {
 func entityIdentitySchema() identityschema.Schema {
 	return identityschema.Schema{
 		Attributes: map[string]identityschema.Attribute{
-			"organization": identityschema.StringAttribute{RequiredForImport: true},
-			"slug":         identityschema.StringAttribute{RequiredForImport: true},
+			"organization": identityschema.StringAttribute{RequiredForImport: true, Description: "The organization's slug."},
+			"slug":         identityschema.StringAttribute{RequiredForImport: true, Description: "The object's slug in the organization."},
 		},
 	}
 }

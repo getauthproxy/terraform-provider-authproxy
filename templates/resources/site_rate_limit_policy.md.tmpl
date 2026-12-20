@@ -1,0 +1,37 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Site attachments"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- Changing the site or the key replaces the attachment; its settings change in place by attaching again. Detached
+  outside Terraform: the next plan attaches it again.
+- A create never takes over an attachment made outside Terraform: it fails and names the `terraform import` command.
+- Order and other rules shared by every attachment: see the *Site attachments* guide.
+- One policy per `scope`: `caller` (each caller's own bucket) or `site` (the site's total bearer traffic). Changing
+  `policy` swaps it in place. MCP and API sites.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<site>/<scope>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

@@ -1,0 +1,48 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Organization entities"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- `kind`: `mcp` (an MCP endpoint in `url`) or `openapi` (a REST API from `spec_url` or `spec_document`; `url` is its base
+  URL, the spec's first server when not set). Changing `kind` replaces the server.
+- `auth_type`: `none`, `bearer`, `api_key` (`api_key_in`, `api_key_name`), `shared_secret` (`secret_header_name`),
+  `token_exchange` (the `token_exchange` block) or `connection` (the `user_connection` block; owners and admins).
+- `token_wo` is write-only (Terraform 1.11+): sent on create, when `token_wo_version` or `auth_type` changes, and when
+  `url` moves to another host (AuthProxy refuses a move without it). A shared secret AuthProxy generates (no `token_wo`)
+  isn't stored in state: give your own, or rotate it in the dashboard or CLI to read it once.
+- `identity_headers` / `identity_jwt`: AuthProxy's default when never set (on for an https URL you add); without
+  `identity_jwt`, the JWT's settings are AuthProxy's too, left as they are. Moving a server that receives identity to
+  another host needs both set explicitly.
+- An unrelated change doesn't send the auth type, the token-exchange target or the connection link again (AuthProxy
+  would re-check them against the identity provider, the connection provider and every attached site).
+- `tunnel`: serve a private server through AuthProxy Tunnel (no `url`); connector keys stay in the dashboard and CLI.
+  Removing the block needs `url`.
+- `spec_document` can't be read back: an import plans it once. Neither can `token_wo_version`: an import with it in the
+  configuration plans it once, and that apply sends `token_wo` again.
+- A change applies to every site the server is attached to; a server still attached can't be deleted (`in_use`).
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<slug>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

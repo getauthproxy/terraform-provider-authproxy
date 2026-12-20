@@ -1,0 +1,37 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Organization entities"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- Up to five limits: `requests_per_minute`, `_hour`, `_day`, `_week`, `_month`; at least one (checked at plan time,
+  with AuthProxy's upper bounds). A limit removed from the configuration is removed from the policy.
+- A change applies to every site, tool rule and service account using it. A policy still in use can't be deleted
+  (AuthProxy answers `in_use`): remove it there first.
+- Use it with `authproxy_service_account.rate_limit_policy`, `authproxy_site_rate_limit_policy` (a site, per scope) and
+  `authproxy_site_tool_rate_limit_policy` (federated tools).
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<slug>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

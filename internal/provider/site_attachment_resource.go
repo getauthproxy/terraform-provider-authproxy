@@ -259,9 +259,9 @@ func (r *siteAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequ
 
 func (r *siteAttachmentResource) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{Attributes: map[string]identityschema.Attribute{
-		"organization": identityschema.StringAttribute{RequiredForImport: true},
-		"site":         identityschema.StringAttribute{RequiredForImport: true},
-		r.kind.keyAttr: identityschema.StringAttribute{RequiredForImport: true},
+		"organization": identityschema.StringAttribute{RequiredForImport: true, Description: "The organization's slug."},
+		"site":         identityschema.StringAttribute{RequiredForImport: true, Description: "The site's slug."},
+		r.kind.keyAttr: identityschema.StringAttribute{RequiredForImport: true, Description: r.kind.keyDoc},
 	}}
 }
 

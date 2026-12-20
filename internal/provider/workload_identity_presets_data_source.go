@@ -91,7 +91,7 @@ func (d *workloadPresetsDataSource) Schema(_ context.Context, _ datasource.Schem
 		return schema.ListNestedAttribute{Computed: true, MarkdownDescription: desc, NestedObject: schema.NestedAttributeObject{Attributes: attrs}}
 	}
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "The CI and cloud platforms AuthProxy knows as workload identity presets (ADR-060): their " +
+		MarkdownDescription: "The CI and cloud platforms AuthProxy knows as workload identity presets: their " +
 			"issuers and parameters, the typed fields (claim, id or name) and the ids that must be pinned.",
 		Attributes: map[string]schema.Attribute{
 			"organization": schema.StringAttribute{

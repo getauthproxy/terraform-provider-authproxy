@@ -51,8 +51,8 @@ func (b *siteSettingBase) Configure(_ context.Context, req resource.ConfigureReq
 
 func (b *siteSettingBase) IdentitySchema(_ context.Context, _ resource.IdentitySchemaRequest, resp *resource.IdentitySchemaResponse) {
 	resp.IdentitySchema = identityschema.Schema{Attributes: map[string]identityschema.Attribute{
-		"organization": identityschema.StringAttribute{RequiredForImport: true},
-		"site":         identityschema.StringAttribute{RequiredForImport: true},
+		"organization": identityschema.StringAttribute{RequiredForImport: true, Description: "The organization's slug."},
+		"site":         identityschema.StringAttribute{RequiredForImport: true, Description: "The site's slug."},
 	}}
 }
 
@@ -178,9 +178,9 @@ type siteBackendAuthModel struct {
 func (r *siteBackendAuthResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	attrs := r.keyAttributes()
 	attrs["method"] = schema.StringAttribute{Required: true, Validators: []validator.String{oneOf("none", "shared_secret", "token_exchange")},
-		MarkdownDescription: "How AuthProxy authenticates to the site's backend (ADR-026): `none` (no credential), `shared_secret` " +
+		MarkdownDescription: "How AuthProxy authenticates to the site's backend: `none` (no credential), `shared_secret` " +
 			"(the site's origin secret in a header), or `token_exchange` (per request, a token the organization's identity " +
-			"provider issues for that user and this backend, ADR-033)."}
+			"provider issues for that user and this backend)."}
 	attrs["header_name"] = schema.StringAttribute{Optional: true, Validators: []validator.String{matches(headerNameRE, "an HTTP header name")},
 		MarkdownDescription: "`shared_secret`: the header carrying the secret (`X-AuthProxy-Secret` when not set)."}
 	attrs["rotate_version"] = schema.Int64Attribute{Optional: true,
@@ -189,7 +189,7 @@ func (r *siteBackendAuthResource) Schema(_ context.Context, _ resource.SchemaReq
 			"The secret is never in Terraform's state: read it on the site's Backend settings page in the dashboard (Reveal) " +
 			"and configure the backend with it; the old one stops at once. A change while the method isn't `shared_secret` " +
 			"does nothing, and switching to `shared_secret` later doesn't rotate either."}
-	attrs["token_exchange"] = exchangeTargetAttribute("`token_exchange`: what to ask the identity provider for (ADR-033). With "+
+	attrs["token_exchange"] = exchangeTargetAttribute("`token_exchange`: what to ask the identity provider for. With "+
 		"`subject = \"idp_token\"`, the identity provider must keep users' tokens and be attached to the site for sign-in: make "+
 		"this resource depend on that `authproxy_site_identity_provider`.", "backend")
 	resp.Schema = schema.Schema{
@@ -442,7 +442,7 @@ func (r *siteCodeModeResource) Schema(_ context.Context, _ resource.SchemaReques
 	attrs["code_mode"] = schema.StringAttribute{Required: true, Validators: []validator.String{oneOf("off", "opt_in", "default_on", "enforced")},
 		MarkdownDescription: "`off`, `opt_in` (Code Mode when the client's MCP URL carries `?codemode=search_and_execute`), " +
 			"`default_on` (unless it carries `?codemode=off`) or `enforced` (always). In Code Mode, `tools/list` returns " +
-			"`codemode_search` and `codemode_execute` (ADR-044)."}
+			"`codemode_search` and `codemode_execute`."}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "The Code Mode policy of a federated MCP site (one per site). Anything but `off` needs an `mcp` site " +
 			"with an MCP server or REST API attached and on (make this resource depend on that `authproxy_site_mcp_server`), " +
