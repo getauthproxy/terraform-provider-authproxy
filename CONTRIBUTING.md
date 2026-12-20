@@ -113,10 +113,22 @@ section is what releases: while it is empty, no release PR is opened (CI, docs o
    refuses a `GPG_PRIVATE_KEY` that isn't that key, and verifies the signature in a keyring holding only its public key.
 4. A **tag ruleset** on `v*`: creation restricted to maintainers and `authproxy-bot`, no update, no deletion.
 5. **`authproxy-bot`**, the organization's GitHub App (as for the CLI and the connector): installed on this
-   repository with Contents and Pull requests read and write, its id in the organization variable `RELEASE_APP_ID` and
-   its private key in the organization secret `RELEASE_APP_KEY`, both available to this repository. Without them the
-   Release PR workflow fails, naming them.
-6. On `registry.terraform.io`: sign in with GitHub, add the public key (the same fingerprint) to the `getauthproxy`
+   repository with Contents and Pull requests read and write (not Workflows), its id in the organization variable
+   `RELEASE_APP_ID`.
+6. An Actions **environment `release-bot`**: deployment branches **`main` only**, no reviewer, holding the
+   environment secret `RELEASE_APP_KEY` (the app's private key). The organization secret of the same name must no
+   longer be available to this repository: an organization or repository secret is readable by any workflow on any
+   branch, which could mint the bot's token and create `v*` tags (which the bypass lets it create and the immutable
+   ruleset then keeps for good). Only the Release PR workflow's `tag` and `pr` jobs use the environment, on `main`.
+   Without the variable or the secret those jobs fail, naming them.
+7. **Rulesets** that keep the release path to the bot and to pull requests:
+   - branch `refs/heads/release/next`: creation, update, deletion and force pushes restricted, bypass only for the
+     `authproxy-bot` integration (5998232);
+   - branch `main`: changes through a pull request (no approval count needed), admins in the bypass list for
+     emergencies. The bot never pushes to `main`: it only writes `release/next` and `v*` tags.
+8. **Automatically delete head branches** on (repository settings): a merged release PR's branch goes, and the next
+   one starts from a fresh branch.
+9. On `registry.terraform.io`: sign in with GitHub, add the public key (the same fingerprint) to the `getauthproxy`
    namespace, publish the provider from this repository.
 
 ### Each release
@@ -125,22 +137,28 @@ One person acts once: the `release` environment's reviewer, who approves the run
 
 1. **The release PR.** On every push to `main` whose `CHANGELOG.md` has entries under `## [Unreleased]`, the Release
    PR workflow (`.github/workflows/release-pr.yml`) opens or updates the pull request `chore: release X.Y.Z` from the
-   branch `release/next`: `main` plus one commit by `authproxy-bot` that moves those entries under
-   `## [X.Y.Z] - <today>` and updates the compare links. X.Y.Z follows the Conventional Commit titles since the last
-   tag, as release-plz does for the CLI: a `feat` bumps the minor version, a breaking change (`!`) the major from 1.0.0
-   and the minor below it, anything else the patch. For another version, run the workflow by hand (Actions → Release
-   PR → Run workflow) with it. The branch is rebuilt from `main` on every push: change the notes on `main`, never on
-   the branch. Its CI runs as on any pull request.
+   branch `release/next`: `main` plus one commit by `authproxy-bot`, made through the git data API (GitHub signs it),
+   that moves those entries under `## [X.Y.Z] - <today>` and updates the compare links. X.Y.Z follows the Conventional
+   Commits since the last tag, as release-plz does for the CLI: a `feat` bumps the minor version, a breaking change
+   (`!` after the type, or a `BREAKING CHANGE:` footer) the major from 1.0.0 and the minor below it, anything else the
+   patch. For another version, run the workflow by hand from `main` (Actions → Release PR → Run workflow) with it. The
+   branch is rebuilt from `main` on every push, in one forced update, so the PR stays open: change the notes on `main`,
+   never on the branch (the tag job would refuse the merge). When `main`'s workflows changed since the branch was made,
+   GitHub won't let the app move it (that needs the Workflows permission, which it doesn't have): the branch is
+   recreated, GitHub closes the old PR and a new one opens. Its CI runs as on any pull request.
 2. **Before merging** (AuthProxy ADR-067 §16): AuthProxy's contract run is green at the PR's commit, and production
    serves every operation in `internal/provider/required-operations.json` (otherwise the configure-time check stops
    every plan). The orchestrator merges it.
-3. **The tag.** The push that merges it makes the workflow's `tag` job check that the commit is the release PR's merge
-   and adds exactly the section for X.Y.Z, then create the tag `vX.Y.Z` on it as `authproxy-bot` (a tag created with
-   a workflow's `GITHUB_TOKEN` would start no workflow).
+3. **The tag.** On the push that merges it, the workflow's `check` job checks what the merge contains: only
+   `CHANGELOG.md` changed, and it is byte for byte what the release PR makes from `main`'s CHANGELOG (no hand edit, no
+   PR built from an older `main`); the commit is the merge of a PR from `release/next` holding exactly one verified
+   commit by `authproxy-bot`. Then the `tag` job creates `vX.Y.Z` on it as `authproxy-bot` (a tag created with a
+   workflow's `GITHUB_TOKEN` would start no workflow).
 4. **The release.** The tag starts the release workflow, which waits for the `release` environment's reviewer.
    Approved, it checks the tag (a version on `main`) and that `CHANGELOG.md` has its section, imports and checks the
-   key, builds, signs, checks everything, uploads to a draft, checks the draft, and publishes it as the latest
-   release with the section as its notes. The Terraform Registry picks up the published release.
+   key, builds, signs, checks everything, uploads to a draft, checks the draft (names, sizes, digests), and publishes
+   it with the section as its notes: marked latest unless a higher final version exists (a patch of an older line).
+   The Terraform Registry picks up the published release.
 
 A **pre-release** (`vX.Y.Z-rc.N`) is a tag a maintainer pushes by hand on a commit of `main`; it is published as a
 pre-release with a pointer to the Unreleased entries (or its own section, if `CHANGELOG.md` has one). Whether the
@@ -151,7 +169,8 @@ If something fails:
 
 - the release PR is not opened: the workflow's log says why (nothing under Unreleased, the previous release not tagged
   yet, a bad version, or the bot's variable and secret missing);
-- no tag after the merge: re-run the failed `tag` job (it tags the same commit; a tag already there on it is fine);
+- no tag after the merge: the `check` job's log says what the merge holds that a release PR doesn't (then tag by hand
+  if the release is intended), or re-run the failed jobs (the same commit is tagged; a tag already there is fine);
 - the release run fails: it leaves no release, or a draft (an upload or a check of the draft failed). Re-running it
   for the same tag replaces a draft; a **published** release for the tag is never touched (the run fails). To start
   over, delete the draft in the GitHub UI and re-run the job.

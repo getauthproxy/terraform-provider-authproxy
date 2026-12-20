@@ -4,15 +4,16 @@
 //	latest      [-file F]                     the newest released version ("" when none)
 //	unreleased  [-file F]                     the entries under "## [Unreleased]"
 //	notes       -version V [-file F]          a released version's section (the GitHub release notes)
-//	next        -current V                    the next version, from Conventional Commit subjects on stdin
+//	next        -current V                    the next version, from commit messages on stdin, NUL-separated
+//	                                          (git log --format=%B%x00)
 //	prepare     -version V -date D [-file F]  CHANGELOG.md with Unreleased moved under "## [V] - D", to stdout
-//	introduced  -before F [-file F]           the version a commit released: the section it added ("" if none)
+//	introduced  -before F [-file F]           the version a commit released ("" if none); fails unless the file is
+//	                                          exactly what prepare makes from -before
 //
 // -file defaults to CHANGELOG.md; "-" reads stdin.
 package main
 
 import (
-	"bufio"
 	"errors"
 	"flag"
 	"fmt"
@@ -98,17 +99,17 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		if *current == "" {
 			return errors.New("next: -current is required")
 		}
-		var subjects []string
-		sc := bufio.NewScanner(stdin)
-		for sc.Scan() {
-			if s := strings.TrimSpace(sc.Text()); s != "" {
-				subjects = append(subjects, s)
-			}
-		}
-		if err := sc.Err(); err != nil {
+		b, err := io.ReadAll(stdin)
+		if err != nil {
 			return err
 		}
-		n, err := NextVersion(*current, subjects)
+		var messages []string
+		for _, m := range strings.Split(string(b), "\x00") {
+			if m = strings.TrimSpace(m); m != "" {
+				messages = append(messages, m)
+			}
+		}
+		n, err := NextVersion(*current, messages)
 		if err != nil {
 			return err
 		}
@@ -134,15 +135,25 @@ func run(args []string, stdin io.Reader, stdout io.Writer) error {
 		if *before == "-" && *file == "-" {
 			return errors.New("introduced: only one of -before and -file can be stdin")
 		}
-		b, err := load(*before)
+		read := func(path string) (string, error) {
+			var b []byte
+			var err error
+			if path == "-" {
+				b, err = io.ReadAll(stdin)
+			} else {
+				b, err = os.ReadFile(path)
+			}
+			return string(b), err
+		}
+		b, err := read(*before)
 		if err != nil {
 			return err
 		}
-		a, err := load(*file)
+		a, err := read(*file)
 		if err != nil {
 			return err
 		}
-		v, err := Introduced(b, a)
+		v, err := VerifyRelease(b, a)
 		if err != nil {
 			return err
 		}

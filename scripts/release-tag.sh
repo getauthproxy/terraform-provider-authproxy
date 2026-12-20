@@ -2,9 +2,15 @@
 # The `tag` job of .github/workflows/release-pr.yml: tags a merged release PR.
 #
 #   check   Did this push (BEFORE..SHA) release a version? Writes version=X.Y.Z to GITHUB_OUTPUT, or version= when the
-#           latest release in CHANGELOG.md is unchanged. Fails when CHANGELOG.md gained a release section in anything
-#           but the merge of the release PR from RELEASE_BRANCH (same repository, into main), or anything more than
-#           one section on top. Needs BEFORE, SHA, REPO, RELEASE_BRANCH and GH_TOKEN (pull requests: read).
+#           latest release in CHANGELOG.md is unchanged. When it did, it must be the release PR's merge, checked by
+#           what it contains, not only by who merged it:
+#           - BEFORE..SHA changes CHANGELOG.md and nothing else;
+#           - CHANGELOG.md at SHA is byte for byte what tools/release prepare makes from the one at BEFORE (same
+#             version, the heading's date): no hand edit, no PR built from an older main;
+#           - SHA is the merge of a merged PR from RELEASE_BRANCH of this repository into main, and that PR has exactly
+#             one commit, by BOT_LOGIN, verified (signed by GitHub).
+#           Anything else fails, with no tag. Needs BEFORE, SHA, REPO, RELEASE_BRANCH and GH_TOKEN (pull requests:
+#           read). The PR lookup is retried (RETRIES times, RETRY_SLEEP seconds apart): GitHub can lag after a merge.
 #   create  Creates the lightweight tag vVERSION on SHA. A re-run finds it on SHA and stops; a tag on another commit
 #           fails. Needs VERSION, SHA, REPO and GH_TOKEN: authproxy-bot's, so the tag starts release.yml.
 #
@@ -21,6 +27,7 @@ output() { echo "$1"; if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "$1" >> "$GITHUB
 case "${1:-}" in
   check)
     need SHA REPO RELEASE_BRANCH GH_TOKEN
+    bot="${BOT_LOGIN:-authproxy-bot[bot]}"
     before="${BEFORE:-}"
     if [ -z "$before" ] || ! git cat-file -e "$before^{commit}" 2>/dev/null || ! git cat-file -e "$before:CHANGELOG.md" 2>/dev/null; then
       echo "no CHANGELOG.md before this push: nothing to tag"
@@ -31,17 +38,32 @@ case "${1:-}" in
     trap 'rm -rf "$tmp"' EXIT
     git show "$before:CHANGELOG.md" > "$tmp/before.md"
     git show "$SHA:CHANGELOG.md" > "$tmp/after.md"
+    # Strict: fails unless after.md is exactly what the release PR makes from before.md.
     version="$(tool introduced -before "$tmp/before.md" -file "$tmp/after.md")"
     if [ -z "$version" ]; then
       echo "the latest release in CHANGELOG.md is unchanged: nothing to tag"
       output "version="
       exit 0
     fi
-    n="$(gh api "repos/$REPO/commits/$SHA/pulls" | jq --arg sha "$SHA" --arg repo "$REPO" --arg branch "$RELEASE_BRANCH" \
-      '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "main"
-        and .head.ref == $branch and .head.repo.full_name == $repo)] | length')"
-    [ "$n" = 1 ] || fail "CHANGELOG.md gained the section $version in $SHA, which is not the merge of a release PR from $RELEASE_BRANCH: no tag (tag it by hand if this release is intended)"
-    echo "$SHA is the merge of the release PR for $version"
+    changed="$(git diff --name-only "$before" "$SHA" --)"
+    [ "$changed" = CHANGELOG.md ] || fail "the push releasing $version changes more than CHANGELOG.md: $(echo "$changed" | tr '\n' ' ')"
+
+    attempt=1
+    while :; do
+      pr="$(gh api "repos/$REPO/commits/$SHA/pulls" | jq -c --arg sha "$SHA" --arg repo "$REPO" --arg branch "$RELEASE_BRANCH" \
+        '[.[] | select(.merged_at != null and .merge_commit_sha == $sha and .base.ref == "main"
+          and .head.ref == $branch and .head.repo.full_name == $repo)]')"
+      [ "$(jq length <<< "$pr")" != 1 ] || break
+      [ "$attempt" -lt "${RETRIES:-5}" ] || fail "CHANGELOG.md gained the section $version in $SHA, which is not the merge of a release PR from $RELEASE_BRANCH: no tag (tag it by hand if this release is intended)"
+      echo "no merged release PR for $SHA yet (attempt $attempt), retrying"
+      attempt=$((attempt + 1))
+      sleep "${RETRY_SLEEP:-10}"
+    done
+    number="$(jq -r '.[0].number' <<< "$pr")"
+    commits="$(gh api "repos/$REPO/pulls/$number/commits?per_page=100")"
+    jq -e --arg bot "$bot" 'length == 1 and .[0].author.login == $bot and .[0].commit.verification.verified == true' \
+      <<< "$commits" >/dev/null || fail "release PR #$number must hold exactly one verified commit by $bot, it holds: $(jq -c '[.[] | {author: .author.login, verified: .commit.verification.verified}]' <<< "$commits")"
+    echo "$SHA is the merge of release PR #$number for $version (one verified commit by $bot, CHANGELOG.md only, as prepared)"
     output "version=$version"
     ;;
   create)

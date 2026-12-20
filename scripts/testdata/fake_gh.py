@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """A fake `gh` for scripts/test-release-scripts.sh: the few `gh api` and `gh release` calls the release scripts make,
-against a JSON state file (FAKE_GH_STATE). Every call is appended to state["calls"]. Knobs in state["knobs"]:
-tamper_digest / tamper_size / drop_asset / extra_asset (an asset name), no_digest (bool)."""
+against a JSON state file (FAKE_GH_STATE). Every call is appended to state["calls"]. Like GitHub, an open PR whose head
+branch is deleted, or comes to point at main's commit, is closed. Knobs in state["knobs"]: tamper_digest / tamper_size /
+drop_asset / extra_asset (an asset name), no_digest (bool), pulls_lag (commits/{sha}/pulls answers [] that many times),
+patch_ref_error (a ref update fails with this message)."""
 import base64, hashlib, json, os, subprocess, sys
 from urllib.parse import urlsplit, parse_qs
 
@@ -55,6 +57,10 @@ def api(s, args):
             fields[k] = field_value(v, a == "-F"); i += 2; continue
         if a == "--jq":
             jq = args[i + 1]; i += 2; continue
+        if a == "--input":
+            with open(args[i + 1]) as f:
+                fields = json.load(f)
+            i += 2; continue
         if path is None:
             path = a; i += 1; continue
         die("fake gh: unexpected api argument " + a)
@@ -72,8 +78,38 @@ def api(s, args):
     def ref_obj(ref):
         return {"ref": ref, "object": {"sha": s["refs"][ref], "type": "commit"}}
 
+    def close_stale_prs():
+        for p in s["pulls"]:
+            head = s["refs"].get("refs/heads/" + p["head"])
+            if p["state"] == "open" and (head is None or head == s["refs"].get("refs/heads/main")):
+                p["state"] = "closed"
+
     if method == "GET" and len(rest) == 3 and rest[0] == "commits" and rest[2] == "pulls":
+        lag = s["knobs"].get("pulls_lag", 0)
+        if lag:
+            s["knobs"]["pulls_lag"] = lag - 1; save(s); return emit([], jq)
         save(s); return emit(s["commit_pulls"].get(rest[1], []), jq)
+    if method == "GET" and len(rest) == 3 and rest[0] == "pulls" and rest[2] == "commits":
+        save(s); return emit(s["pull_commits"].get(rest[1], []), jq)
+    if rest == ["git", "trees"] and method == "POST":
+        entries = fields["tree"]
+        if not fields.get("base_tree") or [e["path"] for e in entries] != ["CHANGELOG.md"]:
+            save(s); die("fake gh: unexpected tree " + json.dumps(fields))
+        s["trees"].append({"base_tree": fields["base_tree"], "content": entries[0]["content"], "mode": entries[0]["mode"]})
+        sha = "t%039d" % len(s["trees"]); save(s); return emit({"sha": sha}, jq)
+    if rest == ["git", "commits"] and method == "POST":
+        if "author" in fields or "committer" in fields:
+            save(s); die("fake gh: an author or committer would stop GitHub signing the commit")
+        tree = s["trees"][int(fields["tree"][1:]) - 1]
+        sha = "k%039d" % (len(s["commits"]) + 1)
+        s["commits"][sha] = {"message": fields["message"], "parents": fields["parents"], "tree": fields["tree"],
+                             "base_tree": tree["base_tree"], "content": tree["content"]}
+        save(s); return emit({"sha": sha, "verification": {"verified": True}}, jq)
+    if rest[:2] == ["git", "refs"] and method == "DELETE":
+        ref = "refs/" + "/".join(rest[2:])
+        if ref not in s["refs"]:
+            save(s); die("gh: Reference does not exist (HTTP 422)")
+        del s["refs"][ref]; close_stale_prs(); save(s); return
     if rest[:2] == ["git", "ref"] and method == "GET":
         ref = "refs/" + "/".join(rest[2:])
         save(s)
@@ -84,22 +120,16 @@ def api(s, args):
         ref = fields["ref"]
         if ref in s["refs"]:
             save(s); die("gh: Reference already exists (HTTP 422)")
-        s["refs"][ref] = fields["sha"]; save(s); return emit(ref_obj(ref), jq)
+        s["refs"][ref] = fields["sha"]; close_stale_prs(); save(s); return emit(ref_obj(ref), jq)
     if rest[:2] == ["git", "refs"] and method == "PATCH":
+        if s["knobs"].get("patch_ref_error"):
+            save(s); die(s["knobs"]["patch_ref_error"])
         ref = "refs/" + "/".join(rest[2:])
         if ref not in s["refs"]:
             save(s); die("gh: Reference does not exist (HTTP 422)")
         if fields.get("force") is not True:
             save(s); die("fake gh: a reset needs force=true")
-        s["refs"][ref] = fields["sha"]; save(s); return emit(ref_obj(ref), jq)
-    if rest[:1] == ["contents"] and method == "PUT":
-        branch = "refs/heads/" + fields["branch"]
-        if branch not in s["refs"]:
-            save(s); die("gh: Branch not found (HTTP 404)")
-        s["contents"].append({"path": "/".join(rest[1:]), "branch": fields["branch"], "message": fields["message"],
-                              "sha": fields["sha"], "content": base64.b64decode(fields["content"]).decode()})
-        s["refs"][branch] = "c%039d" % len(s["contents"])
-        save(s); return emit({"commit": {"sha": s["refs"][branch]}}, jq)
+        s["refs"][ref] = fields["sha"]; close_stale_prs(); save(s); return emit(ref_obj(ref), jq)
     if rest == ["pulls"] and method == "GET":
         owner_branch = q.get("head", [""])[0]
         hits = [p for p in s["pulls"] if p["state"] == q.get("state", ["open"])[0]
@@ -191,8 +221,8 @@ def release(s, args):
                 rel["draft"] = False
             elif o == "--prerelease":
                 rel["prerelease"] = True
-            elif o == "--latest":
-                rel["latest"] = True
+            elif o.startswith("--latest"):
+                rel["latest"] = o != "--latest=false"
         save(s); return
     save(s); die("fake gh: unhandled release " + sub)
 

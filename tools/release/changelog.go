@@ -217,6 +217,33 @@ func Introduced(before, after *changelog) (string, error) {
 	return after.Latest(), nil
 }
 
+// VerifyRelease is Introduced, made strict for the tag job: when the commit releases a version, the CHANGELOG after it
+// must be exactly what Prepare makes from the one before it (same version, the heading's date), byte for byte. A
+// release PR edited by hand, or built from an older main (a stale PR), is refused.
+func VerifyRelease(beforeText, afterText string) (string, error) {
+	before, err := parseChangelog(beforeText)
+	if err != nil {
+		return "", fmt.Errorf("before: %w", err)
+	}
+	after, err := parseChangelog(afterText)
+	if err != nil {
+		return "", fmt.Errorf("after: %w", err)
+	}
+	v, err := Introduced(before, after)
+	if err != nil || v == "" {
+		return v, err
+	}
+	date := releaseHeading.FindStringSubmatch(after.lines[after.releases[0].line])[2]
+	want, err := before.Prepare(v, date)
+	if err != nil {
+		return "", fmt.Errorf("the CHANGELOG before the commit can't release %s: %w", v, err)
+	}
+	if want != afterText {
+		return "", fmt.Errorf("CHANGELOG.md is not what the release PR for %s makes from the one before it (edited by hand, or built from an older main)", v)
+	}
+	return v, nil
+}
+
 type version struct {
 	major, minor, patch int
 	pre                 string
@@ -292,13 +319,16 @@ func sign(d int) int {
 	return 0
 }
 
-var conventional = regexp.MustCompile(`^([A-Za-z]+)(\([^)]*\))?(!)?: `)
+var (
+	conventional   = regexp.MustCompile(`^([A-Za-z]+)(\([^)]*\))?(!)?: `)
+	breakingFooter = regexp.MustCompile(`^BREAKING[ -]CHANGE: `)
+)
 
-// NextVersion is the version after current given the Conventional Commit subjects merged since it, with the rules
-// the CLI and the connector use (release-plz with features_always_increment_minor): a feat bumps the minor version;
-// a breaking change (`!`) bumps the major from 1.0.0 and the minor below it (the move to 1.0 is a decision, not a
-// commit); anything else bumps the patch.
-func NextVersion(current string, subjects []string) (string, error) {
+// NextVersion is the version after current given the commit messages merged since it (subject, then body), with the
+// rules the CLI and the connector use (release-plz with features_always_increment_minor): a feat bumps the minor
+// version; a breaking change (`!` after the type, or a `BREAKING CHANGE:` / `BREAKING-CHANGE:` footer) bumps the major
+// from 1.0.0 and the minor below it (the move to 1.0 is a decision, not a commit); anything else bumps the patch.
+func NextVersion(current string, messages []string) (string, error) {
 	v, err := parseVersion(current)
 	if err != nil {
 		return "", err
@@ -307,16 +337,20 @@ func NextVersion(current string, subjects []string) (string, error) {
 		return "", fmt.Errorf("the current version %s is a pre-release: pass the version to release", current)
 	}
 	breaking, feat := false, false
-	for _, s := range subjects {
-		m := conventional.FindStringSubmatch(strings.TrimSpace(s))
-		if m == nil {
-			continue
+	for _, msg := range messages {
+		lines := strings.Split(strings.TrimSpace(msg), "\n")
+		if m := conventional.FindStringSubmatch(strings.TrimSpace(lines[0])); m != nil {
+			if m[3] == "!" {
+				breaking = true
+			}
+			if strings.EqualFold(m[1], "feat") {
+				feat = true
+			}
 		}
-		if m[3] == "!" {
-			breaking = true
-		}
-		if strings.EqualFold(m[1], "feat") {
-			feat = true
+		for _, l := range lines[1:] {
+			if breakingFooter.MatchString(strings.TrimRight(l, "\r")) {
+				breaking = true
+			}
 		}
 	}
 	switch {

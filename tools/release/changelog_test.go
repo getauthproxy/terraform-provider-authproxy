@@ -205,6 +205,35 @@ func TestIntroduced(t *testing.T) {
 	}
 }
 
+func TestVerifyRelease(t *testing.T) {
+	got, err := VerifyRelease(one, onePrepared)
+	if err != nil || got != "0.1.1" {
+		t.Fatalf("the release PR's own CHANGELOG: %q, %v", got, err)
+	}
+	if got, err := VerifyRelease(one, strings.Replace(one, "- A fix.", "- A fix.\n- More.", 1)); err != nil || got != "" {
+		t.Fatalf("an ordinary change: %q, %v", got, err)
+	}
+	refused := map[string]struct{ before, after, want string }{
+		"notes edited on the branch": {one, strings.Replace(onePrepared, "- A fix.", "- A fix, reworded.", 1), "not what the release PR"},
+		"an entry dropped":           {strings.Replace(one, "- A fix.", "- A fix.\n- A second fix.", 1), onePrepared, "not what the release PR"},
+		"built from an older main": {strings.Replace(one, "- A fix.", "- A fix.\n- Merged after the PR was built.", 1),
+			strings.Replace(onePrepared, "- A fix.", "- A fix.\n- Merged after the PR was built.", 1) + "\n", "not what the release PR"},
+		"a link changed":                {one, strings.Replace(onePrepared, "compare/v0.1.0...v0.1.1", "compare/v0.0.1...v0.1.1", 1), "not what the release PR"},
+		"before has nothing to release": {onePrepared, mustPrepare(t, onePreparedWithEntry(), "0.1.2"), "can't release 0.1.2"},
+		"two sections":                  {one, mustPrepare(t, onePreparedWithEntry(), "0.1.2"), "more than the section"},
+		"bad before":                    {"no heading", onePrepared, "before:"},
+		"bad after":                     {one, "no heading", "after:"},
+	}
+	for name, tc := range refused {
+		t.Run(name, func(t *testing.T) {
+			_, err := VerifyRelease(tc.before, tc.after)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
 func onePreparedWithEntry() string {
 	return strings.Replace(onePrepared, "## [Unreleased]\n", "## [Unreleased]\n\n- More.\n", 1)
 }
@@ -236,6 +265,11 @@ func TestNextVersion(t *testing.T) {
 		{"1.2.3", []string{"Feat: capitalised"}, "1.3.0"},
 		{"1.2.3", []string{"not conventional at all", "feature: no"}, "1.2.4"},
 		{"1.2.3", []string{"feat:no space"}, "1.2.4"},
+		{"1.2.3", []string{"fix: a\n\nBREAKING CHANGE: the id format changed"}, "2.0.0"},
+		{"1.2.3", []string{"fix: a\n\nBREAKING-CHANGE: x"}, "2.0.0"},
+		{"0.4.1", []string{"fix(client): a\r\n\r\nBREAKING CHANGE: x\r\n"}, "0.5.0"},
+		{"1.2.3", []string{"fix: a\n\nSee BREAKING CHANGE: quoted, not a footer"}, "1.2.4"},
+		{"1.2.3", []string{"BREAKING CHANGE: a subject is not a footer"}, "1.2.4"},
 	}
 	for _, tc := range cases {
 		got, err := NextVersion(tc.current, tc.subjects)
@@ -305,7 +339,8 @@ func TestRun(t *testing.T) {
 		{one, []string{"latest", "-file", "-"}, "0.1.0\n"},
 		{"", []string{"unreleased", "-file", path}, "### Fixed\n\n- A fix.\n"},
 		{"", []string{"notes", "-version", "0.1.0", "-file", path}, "First release.\n\n### Added\n\n- Everything.\n"},
-		{"fix: a\n\nfeat: b\n", []string{"next", "-current", "0.1.0"}, "0.2.0\n"},
+		{"fix: a\n\nbody\x00\nfeat: b\n\x00", []string{"next", "-current", "0.1.0"}, "0.2.0\n"},
+		{"fix: a\n\nfeat: b in the body\n", []string{"next", "-current", "0.1.0"}, "0.1.1\n"},
 		{"", []string{"prepare", "-version", "0.1.1", "-date", "2026-12-21", "-file", path}, onePrepared},
 		{"", []string{"introduced", "-before", before, "-file", path}, ""},
 		{onePrepared, []string{"introduced", "-before", before, "-file", "-"}, "0.1.1\n"},
