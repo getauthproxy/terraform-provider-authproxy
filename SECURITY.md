@@ -26,4 +26,4 @@ These are bugs if they don't hold; reports are welcome.
 
 ## Supported versions
 
-The latest release (none yet).
+The latest release (v0.1.0 since 2026-12-20, `getauthproxy/authproxy` on the Terraform Registry).

@@ -3,7 +3,9 @@
 Manage [AuthProxy](https://authproxy.app) as code: sites, identity providers, access policies, service accounts,
 MCP servers, rate-limit policies and their attachments. Apache-2.0.
 
-> **Status: before the first release.** Not published on the Terraform Registry yet.
+> **Status: released.** v0.1.0 is on the Terraform Registry as
+> [`getauthproxy/authproxy`](https://registry.terraform.io/providers/getauthproxy/authproxy/latest). Changes are listed
+> in [CHANGELOG.md](CHANGELOG.md).
 
 ## Sign-in: no token to configure
 
@@ -52,8 +54,8 @@ operations (upgrade the provider when AuthProxy renamed them; pin an earlier ver
 
 ## Documentation
 
-The reference, generated from the provider's schemas and [examples](examples/), is in [docs/](docs/index.md) (the
-Terraform Registry's pages once published): every argument, the behaviour notes (what is written when, what stays out
+The reference, generated from the provider's schemas and [examples](examples/), is in [docs/](docs/index.md) and on the
+[Terraform Registry](https://registry.terraform.io/providers/getauthproxy/authproxy/latest/docs): every argument, the behaviour notes (what is written when, what stays out
 of state, what a destroy does) and import.
 
 | Resources | |
