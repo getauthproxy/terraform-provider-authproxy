@@ -7,6 +7,11 @@
 TFPLUGINDOCS = go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@v0.25.0
 GORELEASER = go run github.com/goreleaser/goreleaser/v2@v2.20.4
 
+# The release binaries are built with go.mod's `toolchain` (.goreleaser.yml reads it), not with the Go that GoReleaser
+# itself switches to; scripts/check-release-artifacts.sh checks it.
+RELEASE_GOTOOLCHAIN := $(shell sed -n 's/^toolchain //p' go.mod)
+export RELEASE_GOTOOLCHAIN
+
 ## Build the provider binary in this directory.
 build:
 	go build -trimpath -o terraform-provider-authproxy .
@@ -56,8 +61,10 @@ release-snapshot:
 	$(GORELEASER) release --snapshot --clean --skip=sign,publish
 	scripts/check-release-artifacts.sh dist
 
-## The signed release, as a draft GitHub release: only from .github/workflows/release.yml on a v* tag.
+## The signed release: build and sign, check everything (signature, toolchain, install), then upload exactly that as a
+## draft GitHub release. Only from .github/workflows/release.yml on a v* tag.
 release:
 	@test "$${GITHUB_ACTIONS:-}" = true || (echo "make release runs only in the release workflow (push a v* tag)"; exit 1)
-	$(GORELEASER) release --clean
-	scripts/check-release-artifacts.sh dist
+	$(GORELEASER) release --clean --skip=publish
+	REQUIRE_SIGNATURE=1 scripts/check-release-artifacts.sh dist
+	scripts/upload-release.sh dist

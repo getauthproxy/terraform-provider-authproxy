@@ -13,9 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with the sign-in story, one page per resource and data source with an example, its behaviour notes and import, and a
   site attachments guide. Examples per resource and data source in `examples/`, each checked with `terraform validate`.
 - Release tooling: GoReleaser builds (darwin, linux, windows, freebsd × amd64, arm64), `SHA256SUMS` with the Terraform
-  Registry manifest (protocol 6.0) and its GPG signature; `release.yml` drafts the signed GitHub release on a `v*`
-  tag; CI builds a snapshot on every pull request and checks the artifacts, including an install by `terraform init`
-  from a mirror.
+  Registry manifest (protocol 6.0) and its GPG signature, built with go.mod's toolchain; `release.yml` (the `release`
+  environment, the pinned key fingerprint) checks everything, then drafts the signed GitHub release on a `v*` tag; CI
+  builds a snapshot on every pull request and checks the artifacts, including an install by `terraform init` from a
+  mirror. The provider binary takes `-version`.
 - Data sources: `authproxy_site` and one per entity (`authproxy_service_account`, `_identity_provider`,
   `_access_policy`, `_rate_limit_policy`, `_mcp_server`, `_registered_client`), read by slug through the resource's own
   read (never a secret: write-only arguments, their versions and create-only values are left out); `authproxy_organization`

@@ -4,8 +4,9 @@
 #   terraform-provider-authproxy_X.Y.Z_manifest.json         terraform-registry-manifest.json (plugin protocol 6.0)
 #   terraform-provider-authproxy_X.Y.Z_SHA256SUMS            the zips' and the manifest's SHA-256
 #   terraform-provider-authproxy_X.Y.Z_SHA256SUMS.sig        a detached GPG signature of SHA256SUMS (binary, not armored)
-# Run by .github/workflows/release.yml on a v* tag. Locally, without signing or publishing:
-#   make release-snapshot
+# GoReleaser builds, checksums and signs only (`--skip=publish`): scripts/check-release-artifacts.sh checks dist/, then
+# scripts/upload-release.sh creates the draft GitHub release from exactly what was checked. Run by
+# .github/workflows/release.yml on a v* tag (make release). Locally, without signing: make release-snapshot
 version: 2
 
 project_name: terraform-provider-authproxy
@@ -13,6 +14,9 @@ project_name: terraform-provider-authproxy
 builds:
   - env:
       - CGO_ENABLED=0
+      # go.mod's `toolchain` (the Makefile passes it): GoReleaser itself needs a newer Go, and without this its toolchain
+      # would build the provider too.
+      - GOTOOLCHAIN={{ .Env.RELEASE_GOTOOLCHAIN }}
     # Reproducible: the file times are the commit's.
     mod_timestamp: "{{ .CommitTimestamp }}"
     flags:
@@ -55,19 +59,14 @@ signs:
       - --detach-sign
       - ${artifact}
 
+# Publishing is scripts/upload-release.sh, after the checks (a draft, never a published release).
 release:
-  extra_files:
-    - glob: terraform-registry-manifest.json
-      name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"
-  # A draft: a person reads it and publishes it (the registry only sees published releases).
-  draft: true
-  # v0.x.y-rc.1 and the like are marked as pre-releases.
-  prerelease: auto
+  disable: true
 
 # `--snapshot` (CI's dry run): a semver pre-release Terraform can install from a mirror, e.g. 0.1.1-snapshot.7412a82.
 snapshot:
   version_template: "{{ incpatch .Version }}-snapshot.{{ .ShortCommit }}"
 
-# The notes come from CHANGELOG.md (the release PR), pasted when the draft is published.
+# The notes come from CHANGELOG.md, pasted when the draft is published.
 changelog:
   disable: true

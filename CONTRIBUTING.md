@@ -77,24 +77,49 @@ starts it on a fresh local D1, and runs this mode against the provider ref pinne
 ## Releases
 
 [GoReleaser](https://goreleaser.com) (`.goreleaser.yml`, pinned in the Makefile and run through `go run`) builds
-darwin, linux, windows and freebsd on amd64 and arm64 (CGO off, `-trimpath`, the version in `main.version`), zips
-`terraform-provider-authproxy_<version>_<os>_<arch>.zip`, writes `terraform-provider-authproxy_<version>_SHA256SUMS`
-with the zips and `terraform-registry-manifest.json` (plugin protocol 6.0), and signs it with a detached binary GPG
-signature: what the Terraform Registry reads from a GitHub release.
+darwin, linux, windows and freebsd on amd64 and arm64 (CGO off, `-trimpath`, go.mod's `toolchain`, the version in
+`main.version`), zips `terraform-provider-authproxy_<version>_<os>_<arch>.zip`, writes
+`terraform-provider-authproxy_<version>_SHA256SUMS` with the zips and `terraform-registry-manifest.json` (plugin
+protocol 6.0), and signs it with a detached binary GPG signature: what the Terraform Registry reads from a GitHub
+release. `scripts/check-release-artifacts.sh` checks all of it (names, contents, checksums, toolchain, `-version`, an
+install by `terraform init` from a mirror, and for a release the signature against the pinned key), and only then
+`scripts/upload-release.sh` uploads exactly those files as a draft release.
 
 ```sh
 make release-check      # goreleaser check
-make release-snapshot   # the release build without signing or publishing, then scripts/check-release-artifacts.sh
+make release-snapshot   # the release build without signing or publishing, then the checks
 ```
 
-CI runs both on every pull request. To release:
+CI runs both on every pull request.
+
+### Set up once (repository admin)
+
+1. A GPG signing key, RSA (the workflow refuses another algorithm; 4096 bits), with a passphrase. Keep a copy of the
+   private key and passphrase in the password manager.
+2. An Actions **environment `release`**: deployment rule "selected tags" `v*`, a **required reviewer** (a maintainer),
+   and the environment secrets `GPG_PRIVATE_KEY` (the ASCII-armored private key) and `PASSPHRASE`. No such secrets at
+   repository level: repository secrets are readable by a workflow on any branch, environment secrets only by a job
+   the environment's rules and reviewer let through. The workflow's "tag on main" check only catches mistakes; the
+   reviewer is what stops a `v*` tag on a commit that shouldn't ship.
+3. The repository **variable** (not a secret) `RELEASE_KEY_FINGERPRINT`: the key's full fingerprint. The workflow
+   refuses a `GPG_PRIVATE_KEY` that isn't that key, and verifies the signature in a keyring holding only its public key.
+4. A **tag ruleset** on `v*`: creation restricted to maintainers (and `authproxy-bot`), no update, no deletion.
+5. On `registry.terraform.io`: sign in with GitHub, add the public key (the same fingerprint) to the `getauthproxy`
+   namespace, publish the provider from this repository.
+
+### Each release
 
 1. The release PR has updated `CHANGELOG.md`; it is merged to `main`.
-2. Before tagging (AuthProxy ADR-067 §16): AuthProxy's contract run is green at the tag's commit (`make
-   test-terraform-provider` in the monorepo with the ref pinned to it), and production serves every operation in
-   `internal/provider/required-operations.json` (otherwise the configure-time check stops every plan).
-3. A maintainer (or `authproxy-bot`) pushes a `vX.Y.Z` tag on that commit of `main`. `.github/workflows/release.yml`
-   checks the tag, imports the signing key (secrets `GPG_PRIVATE_KEY`, `PASSPHRASE`), builds, signs, checks the
-   artifacts and the signature, and creates a **draft** GitHub release.
-4. A maintainer pastes the CHANGELOG section into the draft and publishes it; the Terraform Registry picks up the
-   published release (the public key is on the registry's `getauthproxy` namespace).
+2. Before tagging (AuthProxy ADR-067 §16): AuthProxy's contract run is green at the tag's commit, and production
+   serves every operation in `internal/provider/required-operations.json` (otherwise the configure-time check stops
+   every plan).
+3. A maintainer (or `authproxy-bot`) pushes a `vX.Y.Z` tag (or `vX.Y.Z-rc.N`) on that commit of `main`. The release
+   workflow waits for the `release` environment's reviewer, checks the tag, imports and checks the key, builds, signs,
+   checks, and creates a **draft** GitHub release (marked pre-release for a `-` version).
+4. A maintainer pastes the CHANGELOG section into the draft and publishes it; the Terraform Registry picks up
+   published releases. Whether the registry lists a GitHub pre-release is to be checked on its publishing page before
+   the first `-rc` tag (not verified here).
+
+A failed run leaves no release, or (if the upload itself failed) a draft: re-running the workflow for the same tag
+replaces a draft; a **published** release for the tag is never touched (the run fails). To start over, delete the draft
+in the GitHub UI and re-run the job.

@@ -2,10 +2,16 @@
 # Checks what GoReleaser left in dist/ against what the Terraform Registry reads from a release
 # (https://developer.hashicorp.com/terraform/registry/providers/publishing), then installs the linux_amd64 zip from a
 # filesystem mirror with the real terraform and reads its schema. Run after `make release-snapshot` (CI's dry run) or
-# a signed build (REQUIRE_SIGNATURE=1: the signature must be there). Usage: scripts/check-release-artifacts.sh [dist]
+# a signed build. Usage: scripts/check-release-artifacts.sh [dist]
+#
+# REQUIRE_SIGNATURE=1 (the release workflow): the signature must be there and verify, in a keyring holding only the
+# public key of RELEASE_KEY_FINGERPRINT (exported from the caller's keyring); terraform must be on PATH, and the host
+# must be linux/amd64 (the binary is run).
 set -euo pipefail
 
+root="$(cd "$(dirname "$0")/.." && pwd)"
 dist="$(cd "${1:-dist}" && pwd)"
+required="${REQUIRE_SIGNATURE:-}"
 project="terraform-provider-authproxy"
 platforms="darwin_amd64 darwin_arm64 freebsd_amd64 freebsd_arm64 linux_amd64 linux_arm64 windows_amd64 windows_arm64"
 
@@ -30,7 +36,7 @@ extra="$(cd "$dist" && ls -1 ./*.zip | sed 's|^\./||' | grep -vxF -f <(printf '%
 [ -z "$extra" ] || fail "unexpected archives: $extra"
 
 # The manifest: plugin protocol 6.0 (the provider serves protocol 6).
-manifest="terraform-registry-manifest.json"
+manifest="$root/terraform-registry-manifest.json"
 python3 - "$manifest" <<'PY' || fail "$manifest must be {\"version\": 1, \"metadata\": {\"protocol_versions\": [\"6.0\"]}}"
 import json, sys
 m = json.load(open(sys.argv[1]))
@@ -54,21 +60,53 @@ cp "$manifest" "$work/${project}_${version}_manifest.json"
 
 # A signed build also has the detached signature, binary (the registry rejects an armored one).
 sig="$sums.sig"
-if [ "${REQUIRE_SIGNATURE:-}" = 1 ] && [ ! -f "$sig" ]; then
+if [ "$required" = 1 ] && [ ! -f "$sig" ]; then
   fail "missing $(basename "$sig") (REQUIRE_SIGNATURE=1)"
 fi
 if [ -f "$sig" ]; then
   head -c 5 "$sig" | grep -q -- '-----' && fail "$(basename "$sig") is ASCII-armored; the registry needs a binary signature"
   echo "signature present ($(basename "$sig"))"
 fi
+if [ "$required" = 1 ]; then
+  # Verified against the pinned key only: a fresh keyring with nothing but its exported public key.
+  fpr="$(printf '%s' "${RELEASE_KEY_FINGERPRINT:-}" | tr -d ' ' | tr '[:lower:]' '[:upper:]')"
+  [ -n "$fpr" ] || fail "RELEASE_KEY_FINGERPRINT is not set (REQUIRE_SIGNATURE=1)"
+  mkdir -m 700 "$work/gpg"
+  gpg --batch --export "$fpr" > "$work/release-key.gpg"
+  [ -s "$work/release-key.gpg" ] || fail "no public key $fpr in the keyring"
+  gpg --homedir "$work/gpg" --batch --quiet --import "$work/release-key.gpg"
+  status="$(gpg --homedir "$work/gpg" --batch --status-fd 1 --verify "$sig" "$sums" 2>/dev/null)" ||
+    fail "$(basename "$sig") doesn't verify with key $fpr"
+  primary="$(printf '%s\n' "$status" | awk '$2 == "VALIDSIG" {print $NF}')"
+  [ "$primary" = "$fpr" ] || fail "$(basename "$sig") is signed by [$primary], want $fpr"
+  echo "signature verified with $fpr only"
+fi
 
-# The version reached main.version (-ldflags -X does nothing, silently, when the variable is renamed).
-python3 - "$dist/${project}_${version}_linux_amd64.zip" "${project}_v${version}" "$version" <<'PY' ||
-import sys, zipfile
-data = zipfile.ZipFile(sys.argv[1]).read(sys.argv[2])
-sys.exit(0 if sys.argv[3].encode() in data else 1)
-PY
-  fail "the linux_amd64 binary doesn't carry its version (check -X main.version in .goreleaser.yml against main.go)"
+# Built with go.mod's toolchain, every platform (GoReleaser's own Go must not leak into the build).
+toolchain="$(sed -n 's/^toolchain //p' "$root/go.mod")"
+[ -n "$toolchain" ] || fail "no toolchain line in go.mod"
+mkdir -p "$work/bin"
+for p in $platforms; do
+  bin="${project}_v${version}"
+  case "$p" in windows_*) bin="$bin.exe" ;; esac
+  python3 -c 'import sys,zipfile; open(sys.argv[3],"wb").write(zipfile.ZipFile(sys.argv[1]).read(sys.argv[2]))' \
+    "$dist/${project}_${version}_${p}.zip" "$bin" "$work/bin/$p"
+  built="$(go version "$work/bin/$p" | awk '{print $NF}')"
+  [ "$built" = "$toolchain" ] || fail "$p was built with $built, want go.mod's $toolchain"
+done
+echo "built with $toolchain"
+
+# The binary reports its version (-ldflags -X does nothing, silently, when main.version is renamed).
+if [ "$(uname -s)/$(uname -m)" = Linux/x86_64 ]; then
+  chmod +x "$work/bin/linux_amd64"
+  reported="$("$work/bin/linux_amd64" -version)" || fail "linux_amd64 -version failed"
+  [ "$reported" = "$version" ] || fail "linux_amd64 -version says [$reported], want $version (-X main.version in .goreleaser.yml)"
+  echo "linux_amd64 -version: $reported"
+elif [ "$required" = 1 ]; then
+  fail "the version check runs the linux_amd64 binary: run on linux/amd64 (REQUIRE_SIGNATURE=1)"
+else
+  echo "not linux/amd64: -version check skipped"
+fi
 
 # Terraform installs the linux_amd64 zip from a filesystem mirror and reads the provider's schema.
 if command -v terraform >/dev/null 2>&1; then
@@ -99,6 +137,8 @@ r, d = len(schemas["resource_schemas"]), len(schemas["data_source_schemas"])
 assert r > 0 and d > 0, (r, d)
 print(f"terraform installed {sys.argv[1]} from a mirror: {r} resources, {d} data sources")
 ' "$version" || fail "the installed provider has no schema"
+elif [ "$required" = 1 ]; then
+  fail "terraform is not on PATH: the install check is required (REQUIRE_SIGNATURE=1)"
 else
   echo "terraform not on PATH: install check skipped"
 fi
