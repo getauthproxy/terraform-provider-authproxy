@@ -39,6 +39,8 @@ type fakeAPI struct {
 	// member: the caller is a member (lib/permissions.ts: sites:create and sites:edit, not sites:delete nor the
 	// owner/admin site switches).
 	member bool
+	// operatorView: the caller sees the organization only through the operator view (orgs_list role "operator").
+	operatorView bool
 }
 
 func newFakeAPI(org string) *fakeAPI {
@@ -52,6 +54,22 @@ func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	_ = json.Unmarshal(raw, &body)
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if r.URL.Path == "/api/orgs" && r.Method == http.MethodGet {
+		// orgs_list: the caller's organizations (the fake's one; the harness acts as its owner).
+		role := "owner"
+		if f.operatorView {
+			role = "operator"
+		}
+		w.WriteHeader(200)
+		_ = json.NewEncoder(w).Encode(map[string]any{"organizations": []any{map[string]any{
+			"id": "org_fake", "name": "Acme", "slug": f.org, "role": role, "subscriptionTier": "free", "createdAt": "2026-12-01T00:00:00.000Z"}}})
+		return
+	}
+	if len(parts) == 3 && parts[0] == "api" && parts[1] == f.org && parts[2] == "workload-identity-presets" && r.Method == http.MethodGet {
+		w.WriteHeader(200)
+		_, _ = io.WriteString(w, fakePresetCatalogue)
+		return
+	}
 	if len(parts) == 3 && parts[0] == "api" && parts[1] != f.org && parts[2] == "sites" && r.Method == http.MethodGet {
 		// sites_list resolves the organization softly: no sites, not a 404, for one the caller can't see.
 		w.WriteHeader(200)
@@ -566,3 +584,14 @@ func (f *fakeAPI) rateLimitPolicies(w http.ResponseWriter, r *http.Request, part
 		}
 	}
 }
+
+// fakePresetCatalogue: one preset in workload_identity_presets_list's shape (a top-level and a nested claim).
+const fakePresetCatalogue = `{"enabled":true,"presets":[{"id":"github-actions","label":"GitHub Actions",
+"docs":"https://docs.github.com/actions/security-for-github-actions/security-hardening-your-deployments",
+"issuers":[{"id":"github","label":"github.com","template":"https://token.actions.githubusercontent.com",
+"params":[],"requiredAnyOf":["repository_id"],"pinnedFromIssuer":[],"selfHosted":false}],
+"fields":[{"key":"repository_id","claim":"repository_id","path":null,"kind":"id","label":"Repository id",
+"hint":"Settings","example":"123456","values":null,"wildcard":"none"},
+{"key":"env","claim":"environment","path":["ctx","environment"],"kind":"name","label":"Environment","hint":"",
+"example":"prod","values":["prod","staging"],"wildcard":"suffix"}],
+"tenantWide":null,"sources":[{"url":"https://docs.github.com","readOn":"2026-12-17"}]}]}`
