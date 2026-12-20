@@ -259,8 +259,15 @@ resource "authproxy_site" "admin" {
   deletes it with the site unless another site uses it.
 - `path_rules` (web and api sites): `public` paths need no sign-in, `restrict` paths need extra policies; the whole list,
   compared in AuthProxy's normal form (a public path's trailing `/` and default `GET` are no diff). Going to `mcp`, they
-  are removed before the type. `public_requests_per_minute` (default 120) is the per-IP limit on public paths.
-- `tool_rules` on `authproxy_site_mcp_server` (mcp sites): written after the attach, the whole list; not set = none.
+  are removed before the type. `public_requests_per_minute` (default 120) is the per-IP limit on public paths. Not set
+  = none: rules AuthProxy holds (after an import, say) are removed, and the plan warns when that removes restrict rules.
+  Moving an api site's base path with new restrict rules writes the held rules plus the new ones before the backend; a
+  rule under the old base path can only follow the backend (the plan warns about the gap).
+- `tool_rules` on `authproxy_site_mcp_server` (mcp sites): the whole list; not set = none (the plan warns when that
+  removes rules AuthProxy holds). They never lag behind an attachment that serves: a new attachment with rules is attached
+  disabled, given its rules, then enabled; on update the rules go first (after the attach when it disables the server),
+  and refused rules change nothing else. A rule field this provider doesn't know (a newer AuthProxy) is an error, never
+  dropped.
 - Not yet here: backend authentication and Code Mode (they can depend on attachments, which depend on the site): the
   dashboard or the CLI until their resources come. Read only: `backend_auth_method`,
   `code_mode`; outputs `url`, `subdomain`, `site_id`.

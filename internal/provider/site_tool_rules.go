@@ -2,10 +2,13 @@ package provider
 
 import (
 	"encoding/json"
+	"fmt"
+	"slices"
 	"sort"
-	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -61,6 +64,7 @@ type toolRule struct {
 
 // toolRuleView: a rule as sites_get shows it (mcpServers[].toolRules).
 type toolRuleView struct {
+	Unknown  []string `json:"-"` // fields this provider doesn't know (a newer AuthProxy): fail closed
 	Kinds    []string `json:"kinds"`
 	Tools    []string `json:"tools"`
 	Except   []string `json:"except"`
@@ -68,6 +72,26 @@ type toolRuleView struct {
 	Policies []struct {
 		Slug string `json:"slug"`
 	} `json:"policies"`
+}
+
+func (v *toolRuleView) UnmarshalJSON(raw []byte) error {
+	type plain toolRuleView
+	var p plain
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	*v = toolRuleView(p)
+	v.Unknown = unknownKeys(raw, "kinds", "tools", "except", "uris", "policies")
+	return nil
+}
+
+func unknownToolRuleField(rules []toolRuleView) string {
+	for i, r := range rules {
+		if len(r.Unknown) > 0 {
+			return fmt.Sprintf("tool_rules[%d].%s", i, r.Unknown[0])
+		}
+	}
+	return ""
 }
 
 // toolRulesBody: the configured rules as the write takes them (none = nil, which clears them).
@@ -105,7 +129,7 @@ func canonicalToolRules(rules []toolRule) string {
 		trim := func(v []string) []string {
 			var out []string
 			for _, x := range v {
-				out = append(out, strings.TrimSpace(x))
+				out = append(out, jsTrim(x))
 			}
 			return out
 		}
@@ -153,4 +177,69 @@ func toolRulesValue(views []toolRuleView, prior types.List) types.List {
 		}))
 	}
 	return types.ListValueMust(toolRuleObjectType, elems)
+}
+
+// validateToolRules: checkToolRules / applyToolRulesUpdate (access-rules tools.ts, tool-rules.ts) at plan time, for the
+// rules a schema can't express: what each kind needs, and the distinct policies per attachment.
+func validateToolRules(l types.List, diags *diag.Diagnostics) {
+	if l.IsNull() || l.IsUnknown() {
+		return
+	}
+	if n := len(l.Elements()); n > 20 {
+		diags.AddAttributeError(path.Root("tool_rules"), "Too many tool rules", fmt.Sprintf("%d rules; AuthProxy takes at most 20 per attachment", n))
+	}
+	policies := map[string]bool{}
+	policiesKnown := true
+	for i, e := range l.Elements() {
+		obj, ok := e.(types.Object)
+		if !ok || obj.IsUnknown() {
+			policiesKnown = false
+			continue
+		}
+		a := obj.Attributes()
+		at := func(k string) path.Path { return path.Root("tool_rules").AtListIndex(i).AtName(k) }
+		bad := func(k, msg string) { diags.AddAttributeError(at(k), "Invalid tool rule", msg) }
+		kinds := map[string]bool{"tool": true}
+		if s, ok := a["kinds"].(types.Set); ok && !s.IsNull() {
+			if s.IsUnknown() {
+				continue
+			}
+			kinds = map[string]bool{}
+			for _, k := range setStrings(s) {
+				if k == "*" {
+					kinds["tool"], kinds["prompt"], kinds["resource"] = true, true, true
+				}
+				kinds[k] = true
+			}
+		}
+		set := func(k string) bool { return !a[k].IsNull() }
+		named := kinds["tool"] || kinds["prompt"]
+		tools, _ := a["tools"].(types.List)
+		if set("except") && !set("tools") {
+			bad("except", "an except needs a tools list to take names out of")
+		}
+		if set("except") && !named {
+			bad("except", "except takes tool or prompt names out of a rule (kinds must include tool or prompt)")
+		}
+		if set("uris") && !kinds["resource"] {
+			bad("uris", "URIs need kinds to include resource")
+		}
+		if named && !set("tools") {
+			bad("tools", "list the tool or prompt names this rule covers (exact, prefix*, or * for every one), or make kinds resource only")
+		}
+		if kinds["resource"] && !named && !set("uris") && !(known(tools) && slices.Contains(listStrings(tools), "*")) {
+			bad("uris", "list the resource URI prefixes this rule covers (or tools = [\"*\"] for every resource)")
+		}
+		if p, ok := a["policies"].(types.Set); ok && known(p) {
+			for _, s := range setStrings(p) {
+				policies[s] = true
+			}
+		} else {
+			policiesKnown = false
+		}
+	}
+	if policiesKnown && len(policies) > 32 {
+		diags.AddAttributeError(path.Root("tool_rules"), "Too many access policies",
+			fmt.Sprintf("the rules reference %d different access policies; AuthProxy takes at most 32 per attachment", len(policies)))
+	}
 }

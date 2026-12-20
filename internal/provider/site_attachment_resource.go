@@ -101,16 +101,18 @@ type siteAttachmentResource struct {
 }
 
 var (
-	_ resource.ResourceWithConfigure   = (*siteAttachmentResource)(nil)
-	_ resource.ResourceWithImportState = (*siteAttachmentResource)(nil)
-	_ resource.ResourceWithIdentity    = (*siteAttachmentResource)(nil)
-	_ resource.ResourceWithModifyPlan  = (*siteAttachmentResource)(nil)
+	_ resource.ResourceWithConfigure      = (*siteAttachmentResource)(nil)
+	_ resource.ResourceWithImportState    = (*siteAttachmentResource)(nil)
+	_ resource.ResourceWithIdentity       = (*siteAttachmentResource)(nil)
+	_ resource.ResourceWithModifyPlan     = (*siteAttachmentResource)(nil)
+	_ resource.ResourceWithValidateConfig = (*siteAttachmentResource)(nil)
 )
 
 // attachmentState: what one attachment looks like on the site (found = it is there).
 type attachmentState struct {
 	found         bool
-	tooOld        bool // the site view lacks a field this provider reads (a dashboard older than the provider)
+	tooOld        bool   // the site view lacks a field this provider reads (a dashboard older than the provider)
+	unknownRule   string // a tool-rule field this provider doesn't know (a dashboard newer than the provider)
 	policy        string
 	namespace     string
 	enabled       bool
@@ -181,6 +183,9 @@ func (k attachmentKind) find(v siteAttachmentsView, key string) attachmentState 
 				if e.AttachmentEnabled == nil {
 					// `enabled` is the effective switch (the server's too): never read it as the attachment's.
 					return attachmentState{found: true, tooOld: true}
+				}
+				if f := unknownToolRuleField(e.ToolRules); f != "" {
+					return attachmentState{found: true, unknownRule: f}
 				}
 				return attachmentState{found: true, namespace: e.Namespace,
 					enabled: *e.AttachmentEnabled, filter: e.ToolFilterOverride, requiredScope: e.RequiredScopeOverride,
@@ -274,8 +279,31 @@ func (r *siteAttachmentResource) Configure(_ context.Context, req resource.Confi
 	}
 }
 
+func (r *siteAttachmentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	if !r.kind.mcp {
+		return
+	}
+	var rules types.List
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("tool_rules"), &rules)...)
+	validateToolRules(rules, &resp.Diagnostics)
+}
+
 func (r *siteAttachmentResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
 	planOrganization(ctx, r.data, req, resp)
+	if r.kind.mcp && !req.State.Raw.IsNull() && !req.Plan.Raw.IsNull() {
+		// Tool rules AuthProxy holds that this plan removes (an unset tool_rules clears them, typically after an import).
+		var held, planned types.List
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("tool_rules"), &held)...)
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("tool_rules"), &planned)...)
+		if !planned.IsUnknown() {
+			if gone := removedRules(toolRulesBody(held), toolRulesBody(planned), func(toolRule) bool { return true },
+				func(toolRule) string { return "" }); len(gone) > 0 {
+				resp.Diagnostics.AddAttributeWarning(path.Root("tool_rules"), "Tool rules will be removed",
+					fmt.Sprintf("This plan removes %d of the tool rules AuthProxy holds for this server on this site: the tools "+
+						"they covered lose that restriction. tool_rules not set means none; add them to the configuration to keep them.", len(gone)))
+			}
+		}
+	}
 	if r.kind.typeName != "site_identity_provider" || req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
@@ -452,59 +480,143 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 			return
 		}
 	}
-	var out siteEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "attach"), nil, r.body(v), &out); err != nil {
-		addError(diags, "Could not "+what+" the attachment", err)
+	if !r.kind.mcp || v.toolRules.IsUnknown() {
+		r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
 		return
 	}
-	found := r.kind.find(out.Site, v.key)
-	if !found.found {
-		diags.AddError("Could not "+what+" the attachment", fmt.Sprintf("AuthProxy answered without %q on site %q.", v.key, v.site))
-		return
-	}
-	if found.tooOld {
-		diags.AddError("Could not "+what+" the attachment", errTooOld)
-		return
-	}
-	if r.kind.mcp && !v.toolRules.IsUnknown() && canonicalToolRules(toolRulesBody(v.toolRules)) != canonicalToolRules(toolRulesFromView(found.toolRules)) {
-		// The tool rules: their own write, keyed by the attachment (attach doesn't take them).
-		var res struct {
-			Site     siteAttachmentsView `json:"site"`
-			Warnings []struct {
-				Path    string `json:"path"`
-				Message string `json:"message"`
-			} `json:"warnings"`
+	// Tool rules (their own write, keyed by the attachment) never lag behind an attachment that serves (#12 review R1):
+	// on create the server is attached disabled, given its rules, then enabled; on update the rules go before an attach
+	// that enables or widens it, and after one that disables it.
+	want := canonicalToolRules(toolRulesBody(v.toolRules))
+	if what == "create" {
+		if want == canonicalToolRules(nil) {
+			r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
+			return
 		}
-		body := map[string]any{"mcpServer": v.key, "toolRules": toolRulesBody(v.toolRules)}
-		if err := r.data.client.Do(ctx, http.MethodPatch, r.action(v.org, v.site, "tool-rules"), nil, body, &res); err != nil {
-			if what == "create" {
-				// Not kept half-done: a tainted attachment would be detached and attached again, refused again, every apply.
-				detErr := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "detach"), nil, map[string]any{r.kind.keyInput: v.key}, nil)
-				if detErr != nil && !client.IsNotFound(detErr) {
-					addError(diags, "Attached the MCP server, but its tool rules were refused; detaching it failed too: detach "+
-						v.key+" from "+v.org+"/"+v.site+" in the dashboard, or import it", err)
-					return
-				}
-				addError(diags, "Could not set the tool rules (the MCP server was attached, then detached)", err)
+		first := r.body(v)
+		first["enabled"] = false
+		if _, ok := r.attachOnce(ctx, diags, what, v, first); !ok {
+			return
+		}
+		res, err := r.writeToolRules(ctx, v)
+		if err == nil && v.enabled.ValueBool() {
+			var out siteEnvelope
+			if err = r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "attach"), nil, r.body(v), &out); err == nil {
+				res.Site = out.Site
+			}
+		}
+		if err != nil {
+			// Not kept half-done: a tainted attachment would be detached and attached again, refused again, every apply.
+			detErr := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "detach"), nil, map[string]any{r.kind.keyInput: v.key}, nil)
+			if detErr != nil && !client.IsNotFound(detErr) {
+				addError(diags, "Attached the MCP server (disabled), but its tool rules or its enabling were refused; detaching it "+
+					"failed too: detach "+v.key+" from "+v.org+"/"+v.site+" in the dashboard, or import it", err)
 				return
 			}
-			addError(diags, "Could not update the tool rules", err)
+			addError(diags, "Could not set the tool rules (the MCP server was attached disabled, then detached)", err)
+			return
+		}
+		res.warn(diags)
+		r.setState(ctx, plan, st, diags, v, r.kind.find(res.Site, v.key))
+		return
+	}
+	current, err := r.readSite(ctx, v.org, v.site)
+	if err != nil {
+		addError(diags, "Could not update the attachment", err)
+		return
+	}
+	if canonicalToolRules(toolRulesFromView(r.kind.find(current, v.key).toolRules)) == want {
+		r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
+		return
+	}
+	if !v.enabled.ValueBool() {
+		// A disable first, then the rules.
+		found, ok := r.attachOnce(ctx, diags, what, v, r.body(v))
+		if !ok {
+			return
+		}
+		res, err := r.writeToolRules(ctx, v)
+		if err != nil {
+			addError(diags, "Could not update the tool rules (the MCP server is attached disabled)", err)
 			st.Raw = plan.Raw.Copy()
-			found.toolRules = r.kind.find(out.Site, v.key).toolRules
 			diags.Append(st.SetAttribute(ctx, path.Root("id"), v.org+"/"+v.site+"/"+v.key)...)
 			diags.Append(st.SetAttribute(ctx, path.Root("tool_rules"), types.ListNull(toolRuleObjectType))...)
 			diags.Append(r.setFromSite(ctx, st, found)...)
 			return
 		}
-		for _, w := range res.Warnings {
-			diags.AddAttributeWarning(path.Root("tool_rules"), "Tool rules: "+w.Path, w.Message)
-		}
-		found = r.kind.find(res.Site, v.key)
+		res.warn(diags)
+		r.setState(ctx, plan, st, diags, v, r.kind.find(res.Site, v.key))
+		return
 	}
-	// The plan's values, then what AuthProxy assigned (the namespace) or normalised.
+	// The rules first: refused, nothing else is sent and the attachment stays as it was (the prior state).
+	res, err := r.writeToolRules(ctx, v)
+	if err != nil {
+		addError(diags, "Could not update the tool rules (nothing else was changed)", err)
+		return
+	}
+	res.warn(diags)
+	r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
+}
+
+// attachOnce: one attach call, checked; false when it failed (the error added).
+func (r *siteAttachmentResource) attachOnce(ctx context.Context, diags *diag.Diagnostics, what string, v attachmentValues, body map[string]any) (attachmentState, bool) {
+	var out siteEnvelope
+	if err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "attach"), nil, body, &out); err != nil {
+		addError(diags, "Could not "+what+" the attachment", err)
+		return attachmentState{}, false
+	}
+	found := r.kind.find(out.Site, v.key)
+	if !found.found {
+		diags.AddError("Could not "+what+" the attachment", fmt.Sprintf("AuthProxy answered without %q on site %q.", v.key, v.site))
+		return found, false
+	}
+	if found.tooOld {
+		diags.AddError("Could not "+what+" the attachment", errTooOld)
+		return found, false
+	}
+	if found.unknownRule != "" {
+		addError(diags, "Could not "+what+" the attachment", unknownRuleFieldError(found.unknownRule))
+		return found, false
+	}
+	return found, true
+}
+
+// finishAttach: the attach, then the state from its answer.
+func (r *siteAttachmentResource) finishAttach(ctx context.Context, plan *tfsdk.Plan, st *tfsdk.State, diags *diag.Diagnostics, what string,
+	v attachmentValues, body map[string]any) {
+	if found, ok := r.attachOnce(ctx, diags, what, v, body); ok {
+		r.setState(ctx, plan, st, diags, v, found)
+	}
+}
+
+// setState: the plan's values, then what AuthProxy assigned (the namespace) or normalised.
+func (r *siteAttachmentResource) setState(ctx context.Context, plan *tfsdk.Plan, st *tfsdk.State, diags *diag.Diagnostics, v attachmentValues,
+	found attachmentState) {
 	st.Raw = plan.Raw.Copy()
 	diags.Append(st.SetAttribute(ctx, path.Root("id"), v.org+"/"+v.site+"/"+v.key)...)
 	diags.Append(r.setFromSite(ctx, st, found)...)
+}
+
+type toolRulesAnswer struct {
+	Site     siteAttachmentsView `json:"site"`
+	Warnings []struct {
+		Path    string `json:"path"`
+		Message string `json:"message"`
+	} `json:"warnings"`
+}
+
+func (a toolRulesAnswer) warn(diags *diag.Diagnostics) {
+	for _, w := range a.Warnings {
+		diags.AddAttributeWarning(path.Root("tool_rules"), "Tool rules: "+w.Path, w.Message)
+	}
+}
+
+// writeToolRules: the attachment's whole rule list (null clears it).
+func (r *siteAttachmentResource) writeToolRules(ctx context.Context, v attachmentValues) (toolRulesAnswer, error) {
+	var res toolRulesAnswer
+	body := map[string]any{"mcpServer": v.key, "toolRules": toolRulesBody(v.toolRules)}
+	err := r.data.client.Do(ctx, http.MethodPatch, r.action(v.org, v.site, "tool-rules"), nil, body, &res)
+	return res, err
 }
 
 func (r *siteAttachmentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -551,6 +663,10 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 	if found.tooOld {
 		resp.Diagnostics.AddError("Could not read the attachment", errTooOld)
+		return
+	}
+	if found.unknownRule != "" {
+		addError(&resp.Diagnostics, "Could not read the attachment", unknownRuleFieldError(found.unknownRule))
 		return
 	}
 	resp.Diagnostics.Append(r.setFromSite(ctx, &resp.State, found)...)

@@ -321,7 +321,16 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 			}
 			current.toolRules = views
 		}
-		reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews), "warnings": []any{}})
+		// tool-rules.ts: names the server doesn't offer are saved, with a warning (here: names starting with "typo").
+		warnings := []any{}
+		for _, x := range rules {
+			for _, t := range asList(x.(map[string]any)["tools"]) {
+				if strings.HasPrefix(t.(string), "typo") {
+					warnings = append(warnings, map[string]any{"path": "toolRules", "message": "These names are not among the tools this server offers: " + t.(string)})
+				}
+			}
+		}
+		reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews), "warnings": warnings})
 		return
 	case "mcp-servers/attach":
 		slug := str("mcpServer")
@@ -580,9 +589,18 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 			return true
 		}
 		views := []any{}
+		base := ""
+		if u, _ := set["backendUrl"].(string); s.siteType == "api" && fakeHasPath(u) {
+			parsed, _ := url.Parse(u)
+			base = strings.ToLower(strings.TrimRight(parsed.Path, "/"))
+		}
 		for i, x := range rules {
 			r := x.(map[string]any)
 			p := strings.TrimSpace(r["path"].(string))
+			if lp := strings.ToLower(strings.TrimPrefix(p, "=")); base != "" && (lp == base || strings.HasPrefix(lp, base+"/")) {
+				refuse(400, "invalid_path_rules", fmt.Sprintf("rules[%d].path: Write paths relative to the backend base path %s", i, base))
+				return true
+			}
 			if r["action"] == "public" && len(p) > 1 && strings.HasSuffix(p, "/") && p != "=/" {
 				p = strings.TrimSuffix(p, "/")
 			}

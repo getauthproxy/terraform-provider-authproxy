@@ -3,6 +3,7 @@ package provider
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -79,6 +80,7 @@ type pathRule struct {
 
 // pathRuleView: a rule as sites_get shows it.
 type pathRuleView struct {
+	Unknown  []string `json:"-"` // fields this provider doesn't know (a newer AuthProxy): fail closed
 	Path     string   `json:"path"`
 	Action   string   `json:"action"`
 	Methods  []string `json:"methods"`
@@ -90,8 +92,68 @@ type pathRuleView struct {
 }
 
 type requestListView struct {
-	In    []string `json:"in,omitempty"`
-	NotIn []string `json:"notIn,omitempty"`
+	Unknown []string `json:"-"`
+	In      []string `json:"in,omitempty"`
+	NotIn   []string `json:"notIn,omitempty"`
+}
+
+// unknownKeys: the keys of a JSON object that aren't in known, sorted.
+func unknownKeys(raw []byte, known ...string) []string {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(raw, &m) != nil {
+		return nil
+	}
+	var out []string
+	for k := range m {
+		if !slices.Contains(known, k) {
+			out = append(out, k)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func (v *pathRuleView) UnmarshalJSON(raw []byte) error {
+	type plain pathRuleView
+	var p plain
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	*v = pathRuleView(p)
+	v.Unknown = unknownKeys(raw, "path", "action", "methods", "policies", "ip", "country")
+	return nil
+}
+
+func (v *requestListView) UnmarshalJSON(raw []byte) error {
+	type plain requestListView
+	var p plain
+	if err := json.Unmarshal(raw, &p); err != nil {
+		return err
+	}
+	*v = requestListView(p)
+	v.Unknown = unknownKeys(raw, "in", "notIn")
+	return nil
+}
+
+// unknownRuleField: the first rule field AuthProxy shows that this provider doesn't know ("" when none). Such a rule
+// can't be compared or written back whole, so the provider refuses to manage it rather than drop the field.
+func unknownPathRuleField(rules []pathRuleView) string {
+	for i, r := range rules {
+		if len(r.Unknown) > 0 {
+			return fmt.Sprintf("path_rules[%d].%s", i, r.Unknown[0])
+		}
+		for k, l := range map[string]*requestListView{"ip": r.IP, "country": r.Country} {
+			if l != nil && len(l.Unknown) > 0 {
+				return fmt.Sprintf("path_rules[%d].%s.%s", i, k, l.Unknown[0])
+			}
+		}
+	}
+	return ""
+}
+
+func unknownRuleFieldError(field string) error {
+	return fmt.Errorf("AuthProxy shows the rule field %s, which this provider version doesn't know: it would be dropped on "+
+		"the next write. Upgrade the provider, or manage these rules in the dashboard", field)
 }
 
 func requestListFromObject(o attr.Value) map[string][]string {
@@ -135,13 +197,13 @@ func canonicalPathRules(rules []pathRule) string {
 	norm := make([]pathRule, 0, len(rules))
 	for _, r := range rules {
 		c := r
-		c.Path = strings.TrimSpace(c.Path)
+		c.Path = jsTrim(c.Path)
 		if c.Action == "public" && len(c.Path) > 1 && strings.HasSuffix(c.Path, "/") && c.Path != "=/" {
 			c.Path = strings.TrimSuffix(c.Path, "/")
 		}
 		c.Methods = nil
 		for _, m := range r.Methods {
-			c.Methods = append(c.Methods, strings.ToUpper(strings.TrimSpace(m)))
+			c.Methods = append(c.Methods, strings.ToUpper(jsTrim(m)))
 		}
 		if c.Action == "public" && len(c.Methods) == 0 {
 			c.Methods = []string{"GET"}
@@ -230,6 +292,9 @@ func validatePathRules(l types.List, siteType string, typeKnown bool, backendURL
 			"Path rules are for web and api sites: an mcp site is answered by its MCP endpoint (use tool_rules on "+
 				"authproxy_site_mcp_server). Remove path_rules, or change site_type.")
 		return
+	}
+	if n := len(l.Elements()); n > 50 {
+		diags.AddAttributeError(path.Root("path_rules"), "Too many path rules", fmt.Sprintf("%d rules; AuthProxy takes at most 50", n))
 	}
 	base := ""
 	if typeKnown && siteType == "api" && known(backendURL) && hasPath(backendURL.ValueString()) {
