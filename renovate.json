@@ -1,13 +1,32 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>getauthproxy/.github"],
+  "extends": [
+    "github>getauthproxy/.github"
+  ],
   "customManagers": [
     {
       "customType": "regex",
       "description": "Go tools run with `go run <module>[/cmd/<tool>]@<version>` (tfplugindocs, govulncheck, goreleaser)",
-      "managerFilePatterns": ["/(^|/)Makefile$/", "/^\\.github/workflows/.+\\.ya?ml$/"],
-      "matchStrings": ["go run (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"],
+      "managerFilePatterns": [
+        "/(^|/)Makefile$/",
+        "/^\\.github/workflows/.+\\.ya?ml$/"
+      ],
+      "matchStrings": [
+        "go run (?<depName>[^@\\s]+?)(?:/cmd/[^@\\s]+)?@(?<currentValue>v[^\\s]+)"
+      ],
       "datasourceTemplate": "go"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Go tools run by the release and CI jobs (tfplugindocs, govulncheck, goreleaser): wait a week after a release",
+      "matchManagers": [
+        "custom.regex"
+      ],
+      "matchDatasources": [
+        "go"
+      ],
+      "minimumReleaseAge": "7 days"
     }
   ]
 }
