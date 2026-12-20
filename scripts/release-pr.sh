@@ -76,8 +76,9 @@ case "${1:-}" in
     jq -n --arg sha "$commit" --arg ref "refs/heads/$RELEASE_BRANCH" '{ref: $ref, sha: $sha}' > "$OUT_DIR/ref-create.json"
     if gh api "repos/$REPO/git/ref/heads/$RELEASE_BRANCH" >/dev/null 2>&1; then
       if ! err="$(gh api -X PATCH "repos/$REPO/git/refs/heads/$RELEASE_BRANCH" --input "$OUT_DIR/ref-update.json" 2>&1 >/dev/null)"; then
+        # shellcheck disable=SC2016 # literal backquotes: GitHub's message
         case "$err" in
-          *workflow*)
+          *'without `workflows` permission'*)
             echo "::warning::GitHub refused to move $RELEASE_BRANCH across a workflow change ($err): recreating it; the open release PR closes and a new one opens"
             gh api -X DELETE "repos/$REPO/git/refs/heads/$RELEASE_BRANCH" >/dev/null
             gh api -X POST "repos/$REPO/git/refs" --input "$OUT_DIR/ref-create.json" --jq '.object.sha' ;;

@@ -132,6 +132,9 @@ grep -q "recreating it" "$tmp/err" || fail "push 3: no warning"
 jq '.knobs.patch_ref_error = "gh: Server Error (HTTP 500)"' "$FAKE_GH_STATE" > "$tmp/s" && mv "$tmp/s" "$FAKE_GH_STATE"
 expect_fail "updating release/next: gh: Server Error" push "$head2"
 [ "$(state '[.calls[] | select(.api == "DELETE")] | length')" = 1 ] || fail "push 4: deleted on another error"
+jq '.knobs.patch_ref_error = "gh: workflow run in progress (HTTP 409)"' "$FAKE_GH_STATE" > "$tmp/s" && mv "$tmp/s" "$FAKE_GH_STATE"
+expect_fail "updating release/next: gh: workflow run" push "$head2"
+[ "$(state '[.calls[] | select(.api == "DELETE")] | length')" = 1 ] || fail "push 5: deleted on an error that only mentions a workflow"
 ok "push: a refused move across a workflow change recreates the branch (new PR); any other error fails, branch kept"
 
 # main moved on since this run started: nothing is pushed.
@@ -149,7 +152,7 @@ before="$(git rev-parse HEAD)"
 "$root/scripts/release-pr.sh" plan >/dev/null
 cp "$OUT_DIR/CHANGELOG.md" CHANGELOG.md && git commit -qam "chore: release 0.2.0 (#21)"
 merge="$(git rev-parse HEAD)"
-one_bot_commit='[{"author": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": true}}}]'
+one_bot_commit='[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": true}}}]'
 pr() { # pr <head ref> <head repo> <merged?> [the PR's commits]
   jq -n --arg sha "$merge" --arg ref "$1" --arg repo "$2" --argjson merged "$3" \
     --argjson commits "${4:-$one_bot_commit}" \
@@ -171,13 +174,14 @@ reset_state
 expect_fail "not the merge of a release PR" env BEFORE="$before" SHA="$merge" "$root/scripts/release-tag.sh" check
 ok "check: a section added by another branch, a fork, an unmerged PR or a direct push gets no tag"
 
-bot='{"author": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": true}}}'
+bot='{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": true}}}'
 for commits in "[$bot, $bot]" '[{"author": {"login": "someone"}, "commit": {"verification": {"verified": true}}}]' \
-  '[{"author": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": false}}}]' '[]'; do
+  '[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": false}}}]' \
+  '[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "web-flow"}, "commit": {"verification": {"verified": true}}}]' '[]'; do
   reset_state "$(pr release/next "$REPO" true "$commits")"
-  expect_fail "exactly one verified commit by authproxy-bot[bot]" env BEFORE="$before" SHA="$merge" "$root/scripts/release-tag.sh" check
+  expect_fail "exactly one verified commit authored and committed by authproxy-bot[bot]" env BEFORE="$before" SHA="$merge" "$root/scripts/release-tag.sh" check
 done
-ok "check: a release PR with a second commit, a commit by someone else or an unverified one gets no tag"
+ok "check: a release PR with a second commit, a commit by someone else, committed by web-flow or unverified gets no tag"
 
 reset_state "$(pr release/next "$REPO" true | jq '.knobs.pulls_lag = 3')"
 [ "$(BEFORE="$before" SHA="$merge" outputs "$root/scripts/release-tag.sh" check)" = "version=0.2.0" ] || fail "check: lag"

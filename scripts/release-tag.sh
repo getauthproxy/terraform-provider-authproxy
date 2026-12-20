@@ -8,7 +8,7 @@
 #           - CHANGELOG.md at SHA is byte for byte what tools/release prepare makes from the one at BEFORE (same
 #             version, the heading's date): no hand edit, no PR built from an older main;
 #           - SHA is the merge of a merged PR from RELEASE_BRANCH of this repository into main, and that PR has exactly
-#             one commit, by BOT_LOGIN, verified (signed by GitHub).
+#             one commit, authored and committed by BOT_LOGIN, verified (signed by GitHub).
 #           Anything else fails, with no tag. Needs BEFORE, SHA, REPO, RELEASE_BRANCH and GH_TOKEN (pull requests:
 #           read). The PR lookup is retried (RETRIES times, RETRY_SLEEP seconds apart): GitHub can lag after a merge.
 #   create  Creates the lightweight tag vVERSION on SHA. A re-run finds it on SHA and stops; a tag on another commit
@@ -61,8 +61,11 @@ case "${1:-}" in
     done
     number="$(jq -r '.[0].number' <<< "$pr")"
     commits="$(gh api "repos/$REPO/pulls/$number/commits?per_page=100")"
-    jq -e --arg bot "$bot" 'length == 1 and .[0].author.login == $bot and .[0].commit.verification.verified == true' \
-      <<< "$commits" >/dev/null || fail "release PR #$number must hold exactly one verified commit by $bot, it holds: $(jq -c '[.[] | {author: .author.login, verified: .commit.verification.verified}]' <<< "$commits")"
+    # Author and committer both the bot, signed by GitHub: what an App's API commit is. A person can set the bot's
+    # noreply address as author, but GitHub signs a web or API commit of theirs with themselves or web-flow as committer.
+    jq -e --arg bot "$bot" 'length == 1 and .[0].author.login == $bot and .[0].committer.login == $bot
+      and .[0].commit.verification.verified == true' <<< "$commits" >/dev/null ||
+      fail "release PR #$number must hold exactly one verified commit authored and committed by $bot, it holds: $(jq -c '[.[] | {author: .author.login, committer: .committer.login, verified: .commit.verification.verified}]' <<< "$commits")"
     echo "$SHA is the merge of release PR #$number for $version (one verified commit by $bot, CHANGELOG.md only, as prepared)"
     output "version=$version"
     ;;

@@ -112,6 +112,9 @@ section is what releases: while it is empty, no release PR is opened (CI, docs o
 3. The repository **variable** (not a secret) `RELEASE_KEY_FINGERPRINT`: the key's full fingerprint. The workflow
    refuses a `GPG_PRIVATE_KEY` that isn't that key, and verifies the signature in a keyring holding only its public key.
 4. A **tag ruleset** on `v*`: creation restricted to maintainers and `authproxy-bot`, no update, no deletion.
+Steps 5–8 are what make the automatic flow safe: don't rely on it before they all exist. Until `main` requires a pull
+request, anyone who can push to it directly gets a job in the `release-bot` environment (it trusts `main`).
+
 5. **`authproxy-bot`**, the organization's GitHub App (as for the CLI and the connector): installed on this
    repository with Contents and Pull requests read and write (not Workflows), its id in the organization variable
    `RELEASE_APP_ID`.
@@ -122,8 +125,9 @@ section is what releases: while it is empty, no release PR is opened (CI, docs o
    ruleset then keeps for good). Only the Release PR workflow's `tag` and `pr` jobs use the environment, on `main`.
    Without the variable or the secret those jobs fail, naming them.
 7. **Rulesets** that keep the release path to the bot and to pull requests:
-   - branch `refs/heads/release/next`: creation, update, deletion and force pushes restricted, bypass only for the
-     `authproxy-bot` integration (5998232);
+   - branch `refs/heads/release/next`: creation, update and force pushes restricted, bypass only for the
+     `authproxy-bot` integration (5998232). Not deletion: GitHub deletes a merged head branch on its own behalf (step
+     8), and the bot creates the branch again either way;
    - branch `main`: changes through a pull request (no approval count needed), admins in the bypass list for
      emergencies. The bot never pushes to `main`: it only writes `release/next` and `v*` tags.
 8. **Automatically delete head branches** on (repository settings): a merged release PR's branch goes, and the next
