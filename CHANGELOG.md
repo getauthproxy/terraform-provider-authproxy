@@ -11,7 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `authproxy_site`: backend URL, template or AuthProxy Tunnel; type, sessions, client registration, identity
   assertion, MCP Apps, ID-JAG, access requests, enabled; only the changed settings written, the type first; a rename is a
-  plan error; import by id or identity. Backend authentication, Code Mode, path rules and tool rules come later.
+  plan error; import by id or identity; path rules (and tool rules on `authproxy_site_mcp_server`).
+- `authproxy_site_backend_auth` (`none`, `shared_secret` with `header_name` and `rotate_version`, `token_exchange`; the
+  minted secret never stored) and `authproxy_site_code_mode`: one per site, create adopts, destroy puts `none` / `off`
+  back; AuthProxy's refusals say which attachment to depend on; import by id or identity.
 - The provider: sign-in through the AuthProxy CLI (`authproxy auth print-access-token`, CLI 0.5.0+), with
   `organization`, `environment`, `profile` and `cli_path`; no token argument.
 - `authproxy_service_account`: create, read, update, delete, import by id (`<organization>/<slug>`) or identity;

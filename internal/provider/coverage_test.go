@@ -3,9 +3,11 @@ package provider
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -30,11 +32,15 @@ var siteWrites = map[string]string{
 	"sites_update_id_jag":              "id-jag",
 	"sites_update_mcp_apps":            "mcp-apps",
 	"sites_set_enabled":                "enabled",
-	"sites_update_backend_auth":        "later: depends on attachments (token exchange), its own resource",
-	"sites_update_code_mode":           "later: depends on an MCP attachment, its own resource",
+	"sites_update_backend_auth":        "elsewhere: authproxy_site_backend_auth writes backend-auth (it can depend on an identity provider attachment)",
+	"sites_update_code_mode":           "elsewhere: authproxy_site_code_mode writes code-mode (it depends on an MCP server attachment)",
 	"sites_update_path_rules":          "path-rules",
 	"sites_update_mcp_tool_rules":      "elsewhere: authproxy_site_mcp_server writes mcp-servers/tool-rules (keyed by the attachment)",
 }
+
+// siteSettingTypes: the resources that are one of the site's x-resources updates, split from authproxy_site because
+// AuthProxy checks them against the site's attachments (ADR-067 §16); not in x-resources themselves.
+var siteSettingTypes = map[string]string{"site_backend_auth": "sites_update_backend_auth", "site_code_mode": "sites_update_code_mode"}
 
 // xResources: the `x-resources` section of the dashboard's OpenAPI document (ADR-067 §5), kept whole in
 // testdata/x-resources.json so a changed operation (an added `sites_update_*`, a renamed op, a new attachment key) is
@@ -107,7 +113,16 @@ func TestEveryRegistryResourceIsCoveredOrNotYet(t *testing.T) {
 			t.Errorf("%s is in x-resources but neither implemented nor in notYet", typ)
 		}
 	}
+	var siteOps []string
+	for _, r := range snapshot(t).Resources {
+		if r.Type == "site" {
+			siteOps = r.Update
+		}
+	}
 	for typ := range impl {
+		if op, ok := siteSettingTypes[typ]; ok && slices.Contains(siteOps, op) {
+			continue // one of the site's updates, as its own resource (provider side, ADR-067 §16)
+		}
 		if !known[typ] {
 			t.Errorf("authproxy_%s isn't in x-resources: is the snapshot stale?", typ)
 		}
@@ -219,5 +234,30 @@ func TestSiteWritesCoverTheRegistry(t *testing.T) {
 		if !want[seg] {
 			t.Errorf("writes() sends %q, which siteWrites doesn't list", seg)
 		}
+	}
+}
+
+// The site settings that are their own resources (ADR-067 §16) write the segment siteWrites names for them.
+func TestSiteSettingResourcesWriteTheirSegment(t *testing.T) {
+	segments := map[string]string{}
+	for _, r := range []*siteSettingBase{&newSiteBackendAuthResource().(*siteBackendAuthResource).siteSettingBase,
+		&newSiteCodeModeResource().(*siteCodeModeResource).siteSettingBase} {
+		segments["authproxy_"+r.typeName] = r.segment
+	}
+	found := 0
+	for op, says := range siteWrites {
+		var typ, seg string
+		if n, _ := fmt.Sscanf(says, "elsewhere: %s writes %s", &typ, &seg); n != 2 || !strings.HasPrefix(typ, "authproxy_site_") {
+			continue
+		}
+		if got, ok := segments[typ]; ok {
+			found++
+			if got != seg {
+				t.Errorf("%s: siteWrites says %s writes %q, it writes %q", op, typ, seg, got)
+			}
+		}
+	}
+	if found != len(segments) {
+		t.Errorf("siteWrites places %d of the %d site setting resources", found, len(segments))
 	}
 }
