@@ -123,6 +123,13 @@ func runDataSourceCase(t *testing.T, h *harness, c dataSourceCase) {
 		t.Fatalf("want the not-found error (%d):\n%s", code, out)
 	}
 
+	// The data source's own organization wins over the provider's: one this sign-in can't see is the resources' error.
+	other := t.TempDir()
+	writeConfig(t, other, fmt.Sprintf("data \"authproxy_%s\" \"d\" {\n  organization = %q\n  slug = %q\n}\n", c.typ, hiddenOrgSlug, c.slug))
+	if code, out := h.tf(other, "plan", "-input=false"); code == 0 || !strings.Contains(flat(out), fmt.Sprintf(`organization "%s"`, hiddenOrgSlug)) {
+		t.Fatalf("want the organization error for %s (%d):\n%s", hiddenOrgSlug, code, out)
+	}
+
 	// A hidden organization: the resources' error, never "not found".
 	h.hideOrg(true)
 	code, out = h.tf(dir, "plan", "-input=false", "-refresh=false", "-target=data.authproxy_"+c.typ+".d")

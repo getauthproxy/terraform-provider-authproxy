@@ -280,3 +280,34 @@ func TestProjectValue(t *testing.T) {
 		t.Fatal("want an error for an attribute the resource state lacks")
 	}
 }
+
+// keptAttribute refuses every write-only or sensitive attribute whatever its name, the configuration of a write-only
+// argument, and the per-type create-only names.
+func TestKeptAttribute(t *testing.T) {
+	cases := []struct {
+		name string
+		a    rschema.Attribute
+		want bool
+	}{
+		{"credential", rschema.StringAttribute{Optional: true, WriteOnly: true}, false},
+		{"header", rschema.StringAttribute{Optional: true, Sensitive: true}, false},
+		{"api_key_wo", rschema.StringAttribute{Optional: true}, false},
+		{"api_key_wo_version", rschema.Int64Attribute{Optional: true}, false},
+		{"template_option", rschema.StringAttribute{Optional: true}, false},
+		{"name", rschema.StringAttribute{Required: true}, true},
+		{"limits", rschema.SingleNestedAttribute{Optional: true, Attributes: map[string]rschema.Attribute{}}, true},
+	}
+	for _, c := range cases {
+		if got := keptAttribute(c.name, c.a, []string{"template_option"}); got != c.want {
+			t.Errorf("%s: kept %v, want %v", c.name, got, c.want)
+		}
+	}
+	// Nested: a write-only attribute inside a block is dropped from the block.
+	got, err := dataSourceAttributes(map[string]rschema.Attribute{"block": rschema.SingleNestedAttribute{Optional: true,
+		Attributes: map[string]rschema.Attribute{"key": rschema.StringAttribute{Optional: true, WriteOnly: true, Sensitive: true},
+			"id": rschema.StringAttribute{Optional: true}}}}, nil)
+	must(t, err)
+	if b := got["block"].(dschema.SingleNestedAttribute); len(b.Attributes) != 1 || b.Attributes["id"] == nil {
+		t.Fatalf("block: %+v", b.Attributes)
+	}
+}
