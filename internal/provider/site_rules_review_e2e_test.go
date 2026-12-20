@@ -246,3 +246,22 @@ func TestEndToEndWideningDriftIsCorrected(t *testing.T) {
 		t.Fatalf("view: %v", v)
 	}
 }
+
+// An api site with a base path moving to web (an origin backend) with a new restrict rule: the rule goes before the
+// backend, which goes before the type, so the path is never unrestricted on the new backend.
+func TestEndToEndToWebWithABasePathMoveKeepsRestrictRules(t *testing.T) {
+	h := newHarness(t)
+	slug := testSiteSlug(t, "s")
+	dir := t.TempDir()
+	h.apply(dir, siteOn(slug, "api", "https://backend.example.com/v1", ""))
+	m := h.mark()
+	h.apply(dir, siteOn(slug, "web", "https://backend.example.com",
+		fmt.Sprintf("\n  path_rules = [{ path = \"/admin\", action = \"restrict\", policies = [%q] }]", slug+"-access")))
+	if got := strings.Join(h.writesSince(m, slug), ","); got != "PATCH path-rules,PATCH backend,PATCH type" {
+		t.Fatalf("writes: %s", got)
+	}
+	if v := h.siteView(slug); v["siteType"] != "web" || len(v["pathRules"].([]any)) != 1 {
+		t.Fatalf("view: %v", v)
+	}
+	h.noChanges(dir, "on web")
+}
