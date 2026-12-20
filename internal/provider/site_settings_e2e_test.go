@@ -344,6 +344,13 @@ func TestEndToEndSiteBackendAuthImportNeverRotates(t *testing.T) {
 	if _, b := h.lastRequest("PATCH"); b["rotate"] != true {
 		t.Fatalf("a later bump rotates: %v", b)
 	}
+	// The import's mark is gone once a baseline was recorded: removing rotate_version, then setting it, rotates (as for a
+	// resource created without one).
+	h.apply(dir, backendAuthConfig(site, "\n  method = \"shared_secret\""))
+	h.apply(dir, backendAuthConfig(site, "\n  method         = \"shared_secret\"\n  rotate_version = 5"))
+	if _, b := h.lastRequest("PATCH"); b["rotate"] != true {
+		t.Fatalf("set again after a removal: %v", b)
+	}
 }
 
 // #13 review 3: a destroy (or a move to another site) leaves the old site with no origin credential: the plan says so.
