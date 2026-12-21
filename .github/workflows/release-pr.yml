@@ -9,7 +9,8 @@
 #    anything else the patch), or from the `version` input. The branch is rebuilt from main each time: edit the entries
 #    on main, not on the branch.
 # 2. `check` + `tag`, on the push that merges it: checks what the merge contains (CHANGELOG.md only, exactly what the
-#    release PR makes from main's CHANGELOG, from a PR with one verified commit by authproxy-bot), then creates the tag
+#    release PR makes from main's CHANGELOG, from a PR opened by authproxy-bot with one verified commit by
+#    authproxy-bot, committed by web-flow as GitHub records an API commit), then creates the tag
 #    vX.Y.Z on it as authproxy-bot. The bot's token is what starts release.yml (a tag created with this workflow's
 #    GITHUB_TOKEN would start nothing); release.yml then waits for the reviewer.
 #
