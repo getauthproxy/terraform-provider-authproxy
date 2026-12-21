@@ -7,8 +7,9 @@
 #           - BEFORE..SHA changes CHANGELOG.md and nothing else;
 #           - CHANGELOG.md at SHA is byte for byte what tools/release prepare makes from the one at BEFORE (same
 #             version, the heading's date): no hand edit, no PR built from an older main;
-#           - SHA is the merge of a merged PR from RELEASE_BRANCH of this repository into main, and that PR has exactly
-#             one commit, authored and committed by BOT_LOGIN, verified (signed by GitHub).
+#           - SHA is the merge of a merged PR from RELEASE_BRANCH of this repository into main, opened by BOT_LOGIN, and
+#             that PR has exactly one commit: authored by BOT_LOGIN, committed by web-flow and verified, which is what
+#             GitHub records for a commit the bot makes through the git data API (GitHub signs it as web-flow).
 #           Anything else fails, with no tag. Needs BEFORE, SHA, REPO, RELEASE_BRANCH and GH_TOKEN (pull requests:
 #           read). The PR lookup is retried (RETRIES times, RETRY_SLEEP seconds apart): GitHub can lag after a merge.
 #   create  Creates the lightweight tag vVERSION on SHA. A re-run finds it on SHA and stops; a tag on another commit
@@ -60,13 +61,17 @@ case "${1:-}" in
       sleep "${RETRY_SLEEP:-10}"
     done
     number="$(jq -r '.[0].number' <<< "$pr")"
+    opener="$(jq -r '.[0].user.login' <<< "$pr")"
+    [ "$opener" = "$bot" ] || fail "release PR #$number was opened by $opener, not $bot: no tag"
     commits="$(gh api "repos/$REPO/pulls/$number/commits?per_page=100")"
-    # Author and committer both the bot, signed by GitHub: what an App's API commit is. A person can set the bot's
-    # noreply address as author, but GitHub signs a web or API commit of theirs with themselves or web-flow as committer.
-    jq -e --arg bot "$bot" 'length == 1 and .[0].author.login == $bot and .[0].committer.login == $bot
+    # The bot makes the commit through the git data API without naming a committer, so GitHub signs it and records
+    # web-flow as committer (naming the bot as committer would leave it unsigned). The author's login comes from the
+    # author email, which anyone can set; what makes it the bot's is the rest: release/next only takes the bot's pushes
+    # (ruleset), the PR was opened by the bot (not forgeable), and the content is checked above byte for byte.
+    jq -e --arg bot "$bot" 'length == 1 and .[0].author.login == $bot and .[0].committer.login == "web-flow"
       and .[0].commit.verification.verified == true' <<< "$commits" >/dev/null ||
-      fail "release PR #$number must hold exactly one verified commit authored and committed by $bot, it holds: $(jq -c '[.[] | {author: .author.login, committer: .committer.login, verified: .commit.verification.verified}]' <<< "$commits")"
-    echo "$SHA is the merge of release PR #$number for $version (one verified commit by $bot, CHANGELOG.md only, as prepared)"
+      fail "release PR #$number must hold exactly one verified commit authored by $bot and committed by web-flow, it holds: $(jq -c '[.[] | {author: .author.login, committer: .committer.login, verified: .commit.verification.verified}]' <<< "$commits")"
+    echo "$SHA is the merge of release PR #$number for $version (opened by $bot, one verified commit by $bot, CHANGELOG.md only, as prepared)"
     output "version=$version"
     ;;
   create)

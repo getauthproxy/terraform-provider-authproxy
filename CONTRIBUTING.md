@@ -155,8 +155,11 @@ One person acts once: the `release` environment's reviewer, who approves the run
    every plan). The orchestrator merges it.
 3. **The tag.** On the push that merges it, the workflow's `check` job checks what the merge contains: only
    `CHANGELOG.md` changed, and it is byte for byte what the release PR makes from `main`'s CHANGELOG (no hand edit, no
-   PR built from an older `main`); the commit is the merge of a PR from `release/next` holding exactly one verified
-   commit by `authproxy-bot`. Then the `tag` job creates `vX.Y.Z` on it as `authproxy-bot` (a tag created with a
+   PR built from an older `main`); the commit is the merge of a PR from `release/next`, opened by `authproxy-bot`,
+   holding exactly one verified commit authored by `authproxy-bot` and committed by `web-flow` (GitHub signs a commit
+   made through the API as `web-flow`; the author's login alone proves nothing, since it follows the author email,
+   so the bot-only `release/next` ruleset, the PR's opener and the byte-for-byte CHANGELOG check are what make it the
+   bot's). Then the `tag` job creates `vX.Y.Z` on it as `authproxy-bot` (a tag created with a
    workflow's `GITHUB_TOKEN` would start no workflow).
 4. **The release.** The tag starts the release workflow, which waits for the `release` environment's reviewer.
    Approved, it checks the tag (a version on `main`) and that `CHANGELOG.md` has its section, imports and checks the

@@ -152,11 +152,12 @@ before="$(git rev-parse HEAD)"
 "$root/scripts/release-pr.sh" plan >/dev/null
 cp "$OUT_DIR/CHANGELOG.md" CHANGELOG.md && git commit -qam "chore: release 0.2.0 (#21)"
 merge="$(git rev-parse HEAD)"
-one_bot_commit='[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": true}}}]'
-pr() { # pr <head ref> <head repo> <merged?> [the PR's commits]
+# What GitHub records for the commit the bot makes through the git data API (as on release PR #21, 2026-12-21).
+one_bot_commit='[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "web-flow"}, "commit": {"verification": {"verified": true}}}]'
+pr() { # pr <head ref> <head repo> <merged?> [the PR's commits] [who opened the PR]
   jq -n --arg sha "$merge" --arg ref "$1" --arg repo "$2" --argjson merged "$3" \
-    --argjson commits "${4:-$one_bot_commit}" \
-    '{commit_pulls: {($sha): [{number: 21, merged_at: (if $merged then "2027-01-02T10:00:00Z" else null end),
+    --argjson commits "${4:-$one_bot_commit}" --arg user "${5:-authproxy-bot[bot]}" \
+    '{commit_pulls: {($sha): [{number: 21, user: {login: $user}, merged_at: (if $merged then "2027-01-02T10:00:00Z" else null end),
       merge_commit_sha: $sha, base: {ref: "main"}, head: {ref: $ref, repo: {full_name: $repo}}}]},
       pull_commits: {"21": $commits}}'
 }
@@ -174,14 +175,20 @@ reset_state
 expect_fail "not the merge of a release PR" env BEFORE="$before" SHA="$merge" "$root/scripts/release-tag.sh" check
 ok "check: a section added by another branch, a fork, an unmerged PR or a direct push gets no tag"
 
-bot='{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": true}}}'
-for commits in "[$bot, $bot]" '[{"author": {"login": "someone"}, "commit": {"verification": {"verified": true}}}]' \
-  '[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": false}}}]' \
-  '[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "web-flow"}, "commit": {"verification": {"verified": true}}}]' '[]'; do
+reset_state "$(pr release/next "$REPO" true "$one_bot_commit" someone)"
+expect_fail "release PR #21 was opened by someone, not authproxy-bot[bot]" env BEFORE="$before" SHA="$merge" "$root/scripts/release-tag.sh" check
+ok "check: a release PR opened by someone else gets no tag"
+
+bot='{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "web-flow"}, "commit": {"verification": {"verified": true}}}'
+for commits in "[$bot, $bot]" '[{"author": {"login": "someone"}, "committer": {"login": "web-flow"}, "commit": {"verification": {"verified": true}}}]' \
+  '[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "web-flow"}, "commit": {"verification": {"verified": false}}}]' \
+  '[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "someone"}, "commit": {"verification": {"verified": true}}}]' \
+  '[{"author": {"login": "authproxy-bot[bot]"}, "committer": {"login": "authproxy-bot[bot]"}, "commit": {"verification": {"verified": true}}}]' \
+  '[{"author": null, "committer": {"login": "web-flow"}, "commit": {"verification": {"verified": true}}}]' '[]'; do
   reset_state "$(pr release/next "$REPO" true "$commits")"
-  expect_fail "exactly one verified commit authored and committed by authproxy-bot[bot]" env BEFORE="$before" SHA="$merge" "$root/scripts/release-tag.sh" check
+  expect_fail "exactly one verified commit authored by authproxy-bot[bot] and committed by web-flow" env BEFORE="$before" SHA="$merge" "$root/scripts/release-tag.sh" check
 done
-ok "check: a release PR with a second commit, a commit by someone else, committed by web-flow or unverified gets no tag"
+ok "check: a release PR with a second commit, a commit by someone else, committed by anyone but web-flow, unverified or empty gets no tag"
 
 reset_state "$(pr release/next "$REPO" true | jq '.knobs.pulls_lag = 3')"
 [ "$(BEFORE="$before" SHA="$merge" outputs "$root/scripts/release-tag.sh" check)" = "version=0.2.0" ] || fail "check: lag"
