@@ -368,6 +368,47 @@ func TestEndToEndConnectionProviderCustom(t *testing.T) {
 	}
 }
 
+// Values known only during the apply, and a module's empty defaults.
+func TestEndToEndConnectionsWithUnknownAndEmptyValues(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	y := func(v string) string { return "resource \"terraform_data\" \"y\" {\n  input = \"" + v + "\"\n}\n" }
+	custom := func(host, rest string) string {
+		return strings.ReplaceAll(strings.Replace(customConnection("HOST", rest), "  client_secret_wo = \"client-s3cret\"\n", "", 1), "HOST", host)
+	}
+	dest := func(url, rest string) string {
+		return destinationConfig("  datasets = [\"audit\"]\n  url_wo = " + url + "\n" + rest)
+	}
+	h.apply(dir, y("a")+custom("auth.example.com", "  extra_authorize_params = {}")+dest(`"https://siem.example.com/x"`, ""))
+	h.planIsEmpty(dir)
+	h.importedAgain(dir, "authproxy_connection_provider.x", h.org+"/accounts")
+	h.apply(dir, y("a")+custom("auth.example.com", "  extra_authorize_params = {}")+dest(`"https://siem.example.com/x"`, ""))
+	h.planIsEmpty(dir)
+	// The endpoint turns out the same, the destination's host another one.
+	h.mustCall(http.MethodPatch, h.path("connection-providers/accounts"), map[string]any{"clientSecret": "by-hand"})
+	unknown := y("b") + custom(`${terraform_data.y.output == \"never\" ? \"x\" : \"auth\"}.example.com`, "  description = \"d\"") +
+		dest(`"https://${terraform_data.y.output}.example.com/x"`, "  gzip = true")
+	unknown = strings.ReplaceAll(unknown, `\"`, `"`)
+	h.apply(dir, unknown)
+	h.planIsEmpty(dir)
+	if d := h.destination(); d["host"] != "b.example.com" || h.connectionProvider()["secretConfigured"] != true {
+		t.Fatalf("destination: %v", d)
+	}
+	writeConfig(t, dir, dest(`"https://bücher.example.com/"`, ""))
+	if code, out := h.tf(dir, "plan", "-input=false"); code == 0 || !strings.Contains(oneLine(out), "in ASCII") {
+		t.Fatalf("(%d):\n%s", code, out)
+	}
+	writeConfig(t, dir, strings.Replace(customConnection("auth.example.com", "  client_auth = \"none\""), "HOST", "", 1))
+	if code, out := h.tf(dir, "plan", "-input=false"); code == 0 || !strings.Contains(oneLine(out), "a client without a secret") {
+		t.Fatalf("(%d):\n%s", code, out)
+	}
+	writeConfig(t, dir, identityBlock("  name = \"x\"\n  preset = \"azure-managed-identity\"\n  audience = \"API://X\""))
+	if code, out := h.tf(dir, "plan", "-input=false"); code == 0 || !strings.Contains(oneLine(out), "must be in lower case with this preset") {
+		t.Fatalf("(%d):\n%s", code, out)
+	}
+	h.apply(dir, "")
+}
+
 // People are connected: AuthProxy refuses a change that disconnects them until the configuration accepts it.
 func TestEndToEndConnectionProviderDisconnectsOnlyWhenTold(t *testing.T) {
 	h := newHarness(t)

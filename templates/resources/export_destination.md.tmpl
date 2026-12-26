@@ -16,7 +16,7 @@ description: |-
 ## Behaviour
 
 - `url_wo` and the headers' values are write-only: never in the state. AuthProxy shows only the URL's `host`, so a change of
-  the host is seen (also one made in the dashboard); for another path or query, change `url_wo_version`, for another header
+  the host is seen (also one made in the dashboard); for another port, path or query, change `url_wo_version`, for another header
   value `headers_wo_version`.
 - A new host takes the headers' values along: the plan warns. Every owner is emailed when a destination is made, and when its
   URL changes.

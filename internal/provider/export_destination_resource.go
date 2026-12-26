@@ -117,6 +117,8 @@ func secretURL() stringRule {
 			return "is too long (2048 characters at most)"
 		case httpsURL().check(v) != "" || exportHost(v) == "":
 			return "must be an https:// URL"
+		case strings.ContainsFunc(exportHost(v), func(r rune) bool { return r > 0x7e }):
+			return "must spell its host in ASCII (xn--…)"
 		case strings.Contains(v, "#"):
 			return "must not contain a fragment (#…)"
 		}
@@ -161,7 +163,7 @@ func (r *exportDestinationResource) Schema(_ context.Context, _ resource.SchemaR
 			"url_wo": schema.StringAttribute{Required: true, WriteOnly: true, Sensitive: true, Validators: []validator.String{secretURL()},
 				MarkdownDescription: "The endpoint. **Write-only** (Terraform 1.11+): never stored in state, since its path or query may hold a " +
 					"token. Sent on create, when its host isn't the one AuthProxy has, and when `url_wo_version` or `protocol` changes: " +
-					"change the version with the path or the query. With `otlp` over `http`, `/v1/logs` is added; over `grpc`, give the host and port only."},
+					"change the version with the port, the path or the query. With `otlp` over `http`, `/v1/logs` is added; over `grpc`, give the host and port only."},
 			"url_wo_version": schema.Int64Attribute{Optional: true, MarkdownDescription: "Change it to send `url_wo` again."},
 			"host": schema.StringAttribute{Computed: true, PlanModifiers: keep,
 				MarkdownDescription: "The endpoint's host, all AuthProxy shows of the URL."},
@@ -282,7 +284,7 @@ func (r *exportDestinationResource) ModifyPlan(ctx context.Context, req resource
 	switch {
 	case known(cfg.URLWO):
 		host = types.StringValue(exportHost(cfg.URLWO.ValueString()))
-	case creating || !plan.URLWOVersion.Equal(state.URLWOVersion):
+	case creating || cfg.URLWO.IsUnknown() || !plan.URLWOVersion.Equal(state.URLWOVersion):
 		host = types.StringUnknown()
 	}
 	set("host", host)

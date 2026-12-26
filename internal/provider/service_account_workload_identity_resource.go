@@ -224,6 +224,9 @@ func (r *workloadIdentityResource) ValidateConfig(ctx context.Context, req resou
 		return
 	}
 	refuse := func(name, summary, msg string) { resp.Diagnostics.AddAttributeError(path.Root(name), summary, msg) }
+	if a := c.Audience.ValueString(); c.Preset.ValueString() == "azure-managed-identity" && a != strings.ToLower(a) {
+		refuse("audience", "Invalid value", "must be in lower case with this preset (AuthProxy stores it that way)")
+	}
 	if !c.Preset.IsNull() {
 		for name, v := range map[string]attr.Value{"issuer": c.Issuer, "subject_pattern": c.SubjectPattern, "claims": c.Claims} {
 			if known(v) { // one known only later may still be null
@@ -233,6 +236,9 @@ func (r *workloadIdentityResource) ValidateConfig(ctx context.Context, req resou
 		return
 	}
 	for name, v := range map[string]attr.Value{"variant": c.Variant, "params": c.Params, "fields": c.Fields, "acknowledge_tenant_wide": c.AcknowledgeTenantWide} {
+		if m, ok := v.(types.Map); ok && len(m.Elements()) == 0 {
+			continue // {}: a module's default
+		}
 		if known(v) {
 			refuse(name, "Invalid value", "only with a preset; without one, put every condition in claims")
 		}

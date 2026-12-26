@@ -49,7 +49,7 @@ resource "authproxy_export_destination" "otel" {
 ## Behaviour
 
 - `url_wo` and the headers' values are write-only: never in the state. AuthProxy shows only the URL's `host`, so a change of
-  the host is seen (also one made in the dashboard); for another path or query, change `url_wo_version`, for another header
+  the host is seen (also one made in the dashboard); for another port, path or query, change `url_wo_version`, for another header
   value `headers_wo_version`.
 - A new host takes the headers' values along: the plan warns. Every owner is emailed when a destination is made, and when its
   URL changes.
@@ -69,7 +69,7 @@ resource "authproxy_export_destination" "otel" {
 
 - `datasets` (Set of String) What to send: `access` (requests), `signins`, `tools` (MCP tool calls), `tunnel`, `audit` (changes in the organization).
 - `name` (String) Name in the dashboard.
-- `url_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The endpoint. **Write-only** (Terraform 1.11+): never stored in state, since its path or query may hold a token. Sent on create, when its host isn't the one AuthProxy has, and when `url_wo_version` or `protocol` changes: change the version with the path or the query. With `otlp` over `http`, `/v1/logs` is added; over `grpc`, give the host and port only.
+- `url_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The endpoint. **Write-only** (Terraform 1.11+): never stored in state, since its path or query may hold a token. Sent on create, when its host isn't the one AuthProxy has, and when `url_wo_version` or `protocol` changes: change the version with the port, the path or the query. With `otlp` over `http`, `/v1/logs` is added; over `grpc`, give the host and port only.
 
 ### Optional
 

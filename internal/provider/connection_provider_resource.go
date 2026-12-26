@@ -223,6 +223,9 @@ func (r *connectionProviderResource) ValidateConfig(ctx context.Context, req res
 	if known(c.Tenant) && c.Template.ValueString() != "microsoft" {
 		bad("tenant", "Invalid value", "goes with template = \"microsoft\"")
 	}
+	if c.ClientAuth.ValueString() == "none" && known(c.ClientSecretWO) {
+		bad("client_secret_wo", "Invalid value", "a client without a secret (client_auth = \"none\") sends none: remove it, or choose how to send it")
+	}
 	if c.Template.IsNull() {
 		for name, v := range map[string]attr.Value{"authorization_endpoint": c.AuthorizationEndpoint, "token_endpoint": c.TokenEndpoint} {
 			if v.IsNull() {
@@ -252,6 +255,11 @@ func (m *connectionProviderModel) secretBound(from *connectionProviderModel) boo
 		}
 	}
 	return false
+}
+
+// boundUnknown: one of them is known only after the apply.
+func (m *connectionProviderModel) boundUnknown() bool {
+	return slices.ContainsFunc([]types.String{m.ClientID, m.AuthorizationEndpoint, m.TokenEndpoint, m.RevocationEndpoint, m.Issuer, m.Tenant}, types.String.IsUnknown)
 }
 
 // forgetsSecret: as secretBound, for the changes after which AuthProxy drops the stored secret.
@@ -296,7 +304,7 @@ func (r *connectionProviderResource) ModifyPlan(ctx context.Context, req resourc
 	switch {
 	case known(cfg.ClientSecretWO):
 		plan.SecretConfigured = types.BoolValue(true)
-	case cfg.ClientSecretWO.IsUnknown() && due:
+	case cfg.ClientSecretWO.IsUnknown() && due, !creating && plan.boundUnknown():
 		plan.SecretConfigured = types.BoolUnknown()
 	case creating || forgets:
 		plan.SecretConfigured = types.BoolValue(false)
@@ -389,13 +397,20 @@ func (m *connectionProviderModel) fromView(org string, v connectionProviderView,
 	m.AllowedHosts, m.ClientSecretWO = stringSet(hosts), types.StringNull()
 	m.AuthorizationEndpoint, m.TokenEndpoint, m.RevocationEndpoint = types.StringNull(), types.StringNull(), types.StringNull()
 	m.Issuer, m.ClientAuth = types.StringNull(), types.StringNull()
+	noExtra := types.MapNull(types.StringType)
+	if known(m.ExtraAuthorizeParams) && len(m.ExtraAuthorizeParams.Elements()) == 0 {
+		noExtra = m.ExtraAuthorizeParams // {} is none, too
+	}
 	m.ExtraAuthorizeParams, m.Account = types.MapNull(types.StringType), types.ObjectNull(connectionAccountAttrTypes)
 	if v.Template != nil {
 		return
 	}
 	m.AuthorizationEndpoint, m.TokenEndpoint = types.StringValue(c.AuthorizationEndpoint), types.StringValue(c.TokenEndpoint)
 	m.RevocationEndpoint, m.Issuer = optString(c.Revocation.Endpoint), optString(c.Issuer)
-	m.ClientAuth, m.ExtraAuthorizeParams = types.StringValue(c.ClientAuth), optMap(c.ExtraAuthorizeParams)
+	m.ClientAuth, m.ExtraAuthorizeParams = types.StringValue(c.ClientAuth), noExtra
+	if len(c.ExtraAuthorizeParams) > 0 {
+		m.ExtraAuthorizeParams = stringMap(c.ExtraAuthorizeParams)
+	}
 	if c.Account != nil {
 		m.Account = types.ObjectValueMust(connectionAccountAttrTypes, map[string]attr.Value{"endpoint": types.StringValue(c.Account.Endpoint),
 			"id_path": types.StringValue(c.Account.IDPath), "label_path": types.StringValue(c.Account.LabelPath)})
