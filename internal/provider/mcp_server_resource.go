@@ -911,7 +911,7 @@ func (r *mcpServerResource) Read(ctx context.Context, req resource.ReadRequest, 
 			addError(&resp.Diagnostics, "Could not read the MCP server", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 		return
 	}
 	if err != nil {

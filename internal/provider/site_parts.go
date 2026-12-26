@@ -288,7 +288,7 @@ func (r *siteBrandingResource) Read(ctx context.Context, req resource.ReadReques
 	}
 	v := now.Branding
 	if !found || (v.Name == nil && v.Accent == nil && v.Logo == nil) {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site})
 		return
 	}
 	state.fromView(v)
@@ -452,7 +452,7 @@ func (r *siteSignInPageResource) Read(ctx context.Context, req resource.ReadRequ
 		return
 	}
 	if !found || now.SignInPage == nil {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site})
 		return
 	}
 	state.fromView(now)
@@ -566,7 +566,7 @@ func (r *siteEventWebhooksResource) Read(ctx context.Context, req resource.ReadR
 		return
 	}
 	if !found || len(now.Hosts) == 0 {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site})
 		return
 	}
 	state.Hosts = stringSet(now.Hosts)

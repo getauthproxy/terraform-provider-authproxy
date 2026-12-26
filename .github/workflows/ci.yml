@@ -47,6 +47,12 @@ jobs:
           echo "$RUNNER_TEMP/terraform" >> "$GITHUB_PATH"
       - name: Tests
         run: go test -count=1 ./...
+      - name: Something deleted outside, on the oldest Terraform and OpenTofu (they keep no resource identity)
+        run: |
+          for what in terraform-1.11.0 tofu-1.11.0; do
+            scripts/install-terraform.sh "$RUNNER_TEMP/$what" "$what"
+            AUTHPROXY_TF_BINARY="$RUNNER_TEMP/$what/${what%%-*}" go test -count=1 -run 'Outside' ./internal/provider/
+          done
       - name: Release scripts (a throwaway repository and a fake gh)
         run: scripts/test-release-scripts.sh
       - name: govulncheck
