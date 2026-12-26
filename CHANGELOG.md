@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Terraform's last refresh: it stops with "it changed meanwhile" and says what was written and what to do. Organization
   entities and rule lists name the version they were read at (`expectedUpdatedAt`, `revision`); site settings, attachments
   and rate-limit policies are read again right before the write and compared.
+- A plan that detaches a site's identity provider and attaches it again (a resource renamed without a `moved` block, `-replace`,
+  a taint, a shifted `count`) is refused, with what to do instead. AuthProxy can end for good the sessions and tokens of
+  everyone who signed in with a provider that is detached. The "Site attachments" guide names the few cases it can't see.
+- A plan that changes an identity provider's `issuer`, `client_id` or `sub_claim` warns that people may have to sign in again.
 
 ### Added
 

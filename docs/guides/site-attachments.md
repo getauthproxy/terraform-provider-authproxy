@@ -54,9 +54,20 @@ resource "authproxy_site_tool_rate_limit_policy" "wiki" {
 - A web site keeps at least one identity provider: destroying the last one removes it from state with a warning and it
   stays on the site. To replace a site's only provider, use `lifecycle { create_before_destroy = true }`, or the old one
   stays beside the new one.
-- `-replace` (or a taint) of an attachment that has `create_before_destroy`: the new instance attaches the same key
-  before the old one is destroyed. A built-in identity provider is adopted and stays (the old instance doesn't detach
-  what its replacement holds); anything else fails as "Already attached": replace it without `create_before_destroy`.
+- **Detaching an identity provider can end for good the sessions and tokens of everyone who signed in with it on that site.**
+  So a plan that detaches one and attaches it again is refused:
+  - Renamed the resource, or changed its `for_each` key: add a `moved` block. Nothing is sent then.
+  - A list with `count`, where taking one out shifts the others: change to `for_each`, with a `moved` block from each index to
+    its key.
+  - Don't use `-replace` or `replace_triggered_by` on an attachment; `terraform untaint` undoes a taint. After replacing a whole
+    site, apply once more: the new site starts with its default identity providers, and the second apply attaches the others.
+  - `terraform destroy` after such a change: add `-refresh=false`.
+
+  Terraform doesn't show the provider every case. These still detach and attach: resources on different provider aliases, a
+  plan with `-target` that leaves the other resource out, a taint with `-refresh=false`, and a provider's slug that is known
+  only during the apply (write `slug` out). Look for "destroyed" next to an identity provider in the plan.
+- `-replace` (or a taint) of another attachment that has `create_before_destroy` fails as "Already attached": replace it
+  without `create_before_destroy`.
 - The provider attaches and detaches one at a time per site. The lock is per provider process: two provider aliases on
   one organization don't share it (AuthProxy is race-safe anyway).
 - Permissions: every attach and detach needs `dashboard:write` and the `sites:edit` permission (owners, admins,
