@@ -31,7 +31,13 @@ check "deploy_tokens" {
 }
 ```
 
-A failed `check` is a warning: it blocks nothing. Run a plan on a schedule and look at its warnings.
+A failed `check` is a warning: it blocks nothing, and the exit code stays 0. So that somebody notices, let a scheduled job
+fail on it:
+
+```shell
+terraform plan -input=false -out=tf.plan
+terraform show -json tf.plan | jq -e 'all(.checks[]?; .status != "fail")'
+```
 
 ## Without a gap
 
@@ -43,13 +49,17 @@ A service account can have several tokens. Both work during the change, so nothi
    authproxy service-accounts mint-token --org acme --sa deploy --name deploy-2027-q2 --expires-in-days 90
    ```
 
-   The token is shown once. Put it straight into the secret store that your client reads.
-2. **Switch the client** to it. A client with several instances can take its time: the old token still works.
-3. **Check that the old one is no longer used**: its `last_used_at` stops moving (it is updated from time to time, not on
-   every call).
+   The token is shown once: put it straight into the secret store that your client reads. Do this at your own terminal, not in
+   a CI job, whose log would keep it. It gets the scopes that the account has now. Without `--expires-in-days` it never ends,
+   and nothing warns.
+2. **Switch the client** to it, and restart one that reads the token only at its start. A client with several instances can
+   take its time: the old token still works.
+3. **Check that the old one is no longer used.** Look at its `last_used_at` now and again later. Wait longer than the longest
+   pause between two uses: for a weekly job, more than a week.
 
    ```shell
    terraform apply -refresh-only
+   terraform state show data.authproxy_service_account_tokens.deploy
    ```
 4. **Revoke the old one**, with its `id` from the data source:
 
@@ -68,10 +78,13 @@ jobs:
     steps:
       - env:
           AUTHPROXY_TOKEN: ${{ secrets.AUTHPROXY_TOKEN }}
-        run: curl --fail -H "Authorization: Bearer $AUTHPROXY_TOKEN" https://api-x7k9.on.authproxy.app/report
+        run: |
+          printf 'Authorization: Bearer %s' "$AUTHPROXY_TOKEN" |
+            curl --fail --header @- https://api-x7k9.on.authproxy.app/report
 ```
 
-The rotation is steps 1 to 4 above, where step 2 is one command that asks for the new token and replaces the secret:
+(`--header @-` reads the header from the pipe: in an argument, everybody on a shared runner could read the token.) The
+rotation is steps 1 to 4 above, where step 2 is one command that asks for the new token and replaces the secret:
 
 ```shell
 gh secret set AUTHPROXY_TOKEN --repo acme/reports
@@ -82,5 +95,5 @@ token only when the last of the old jobs has ended. This same job needs no token
 
 ## In time
 
-Start early enough: the example above warns 14 days ahead, and AuthProxy emails its owners and admins 14 days and 1 day
-before a token ends. An ended token stays in the list, so the check goes on warning until you revoke it.
+Start early enough: the example above warns 14 days ahead. AuthProxy also emails the organization's owners and admins about 14
+days and 1 day before the end, for a token used in the last 30 days; don't rely on the email alone. An ended token stays in the list, so the check goes on warning until you revoke it.

@@ -1,5 +1,5 @@
 # A team's MCP gateway: one address for the team's agents, with the MCP servers they use behind it, sign-in, rules on who
-# may call what, limits, and a record of it all.
+# may call what, limits, and an export of sign-ins, tool calls and changes.
 
 variable "github_client_id" {
   description = "Of the OAuth app at GitHub; leave it out of the first apply, which gives the redirect URI to register."
@@ -76,6 +76,8 @@ resource "authproxy_connection_provider" "github" {
   template         = "github"
   client_id        = var.github_client_id
   client_secret_wo = var.github_client_secret
+
+  client_secret_wo_version = 1
 }
 
 resource "authproxy_mcp_server" "github" {
@@ -126,7 +128,7 @@ resource "authproxy_site_mcp_server" "github" {
   mcp_server = authproxy_mcp_server.github.slug
   namespace  = "github"
 
-  # The person whose agent asks confirms each merge and each deletion, in a browser.
+  # The person whose agent asks confirms each call of these, in a browser. Compare the names with the server's own tools.
   tool_rules = [
     { tools = ["merge_pull_request", "delete_*"], confirm = "caller" },
   ]
@@ -138,9 +140,14 @@ resource "authproxy_site_mcp_server" "wiki" {
   namespace  = "wiki"
   tool_guard = "watch" # record what the server changes in its own tools
 
-  # Everybody reads; the leads and the deployment job write.
+  # Everybody uses the tools named in except: check that they only read. Every other one, also one the server adds later, is
+  # for the leads and the deployment job. (A tool that no rule covers is open to everybody the site lets in.)
   tool_rules = [
-    { tools = ["create_*", "update_*", "delete_*"], policies = [authproxy_access_policy.leads.slug, authproxy_access_policy.deploy.slug] },
+    {
+      tools    = ["*"]
+      except   = ["search", "get_*", "list_*"]
+      policies = [authproxy_access_policy.leads.slug, authproxy_access_policy.deploy.slug]
+    },
   ]
 }
 

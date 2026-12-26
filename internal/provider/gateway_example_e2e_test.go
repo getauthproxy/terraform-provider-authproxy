@@ -38,6 +38,17 @@ func TestEndToEndGatewayExample(t *testing.T) {
 	if len(servers) != 2 {
 		t.Fatalf("servers: %v", servers)
 	}
+	// The wiki's write rule names what everybody may use, not what they may not: a tool with any other name stays closed.
+	for _, x := range servers {
+		v := x.(map[string]any)
+		if v["slug"] != "gateway-wiki" {
+			continue
+		}
+		rule := v["toolRules"].([]any)[0].(map[string]any)
+		if tools := rule["tools"].([]any); len(tools) != 1 || tools[0] != "*" || len(rule["except"].([]any)) == 0 || len(rule["policies"].([]any)) != 2 {
+			t.Fatalf("the wiki's rule: %v", rule)
+		}
+	}
 	if code, out := h.tf(dir, "destroy", "-auto-approve", "-input=false"); code != 0 {
 		t.Fatalf("destroy (%d):\n%s", code, out)
 	}
