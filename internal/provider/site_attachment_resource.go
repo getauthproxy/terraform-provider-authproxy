@@ -693,7 +693,7 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 			addError(&resp.Diagnostics, "Could not read the attachment", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx) // the site is gone, and its attachments with it
+		removeGone(ctx, resp, map[string]string{"organization": v.org, "site": v.site, r.kind.keyAttr: v.key}) // the site is gone, and its attachments with it
 		return
 	}
 	if err != nil {
@@ -702,7 +702,7 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 	found := r.kind.find(site, v.key)
 	if !found.found {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": v.org, "site": v.site, r.kind.keyAttr: v.key})
 		return
 	}
 	if found.tooOld {

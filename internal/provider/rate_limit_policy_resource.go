@@ -232,7 +232,7 @@ func (r *rateLimitPolicyResource) Read(ctx context.Context, req resource.ReadReq
 			addError(&resp.Diagnostics, "Could not read the rate-limit policy", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 		return
 	}
 	if err != nil {

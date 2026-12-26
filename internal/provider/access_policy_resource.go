@@ -582,7 +582,7 @@ func (r *accessPolicyResource) Read(ctx context.Context, req resource.ReadReques
 			addError(&resp.Diagnostics, "Could not read the access policy", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 		return
 	}
 	if err == nil {
