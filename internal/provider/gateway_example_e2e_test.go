@@ -3,6 +3,7 @@ package provider
 import (
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,6 +13,9 @@ import (
 // secret in the state, and nothing left in AuthProxy after a destroy.
 func TestEndToEndGatewayExample(t *testing.T) {
 	h := newHarness(t)
+	if out, _ := exec.Command(h.tfPath, "version").Output(); strings.HasPrefix(string(out), "Terraform v1.11.0") {
+		t.Skip("Terraform 1.11.0 can't take a variable that is both sensitive and ephemeral (fixed in 1.11.1)")
+	}
 	raw, err := os.ReadFile(filepath.Join(examplesDir, "guides", "mcp-gateway", "main.tf"))
 	must(t, err)
 	dir := t.TempDir()
