@@ -233,6 +233,7 @@ type siteDomainActivationModel struct {
 	Hostname       types.String `tfsdk:"hostname"`
 	Primary        types.Bool   `tfsdk:"primary"`
 	TimeoutMinutes types.Int64  `tfsdk:"timeout_minutes"`
+	Status         types.String `tfsdk:"status"`
 }
 
 const defaultActivationMinutes = 20
@@ -247,9 +248,11 @@ func (r *siteDomainActivationResource) Schema(_ context.Context, _ resource.Sche
 	attrs["timeout_minutes"] = schema.Int64Attribute{Optional: true, Computed: true, Default: int64default.StaticInt64(defaultActivationMinutes),
 		Validators:          []validator.Int64{int64Range{1, 720}},
 		MarkdownDescription: "How long an apply waits for the DNS records and the certificate (default 20, at most 720)."}
+	attrs["status"] = schema.StringAttribute{Computed: true,
+		MarkdownDescription: "What AuthProxy last saw; an apply waits until it is `active`."}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Waits until a site's custom domain is active (AuthProxy sees both DNS records and has a certificate), and decides whether " +
-			"it is the site's main address. When the domain stops being active, the next plan waits for it again. Destroy makes the " +
+			"it is the site's main address. When the domain stops being active, the next plan shows it and the apply waits for it again. Destroy makes the " +
 			"permanent address the main one; the domain itself stays.",
 		Attributes: attrs,
 	}
@@ -261,11 +264,32 @@ func (r *siteDomainActivationResource) ModifyPlan(ctx context.Context, req resou
 		return
 	}
 	was, will := types.BoolValue(false), types.BoolValue(false)
-	if !req.State.Raw.IsNull() {
-		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("primary"), &was)...)
-	}
 	if !req.Plan.Raw.IsNull() {
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("primary"), &will)...)
+		// An apply ends with an active domain, or with an error: one that no longer is shows as a change, and is waited for.
+		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("status"), "active")...)
+	}
+	if !req.State.Raw.IsNull() {
+		var status types.String
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("primary"), &was)...)
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("status"), &status)...)
+		if s := status.ValueString(); s != "" && s != "active" && !req.Plan.Raw.IsNull() {
+			resp.Diagnostics.AddWarning("The custom domain isn't active", fmt.Sprintf("AuthProxy says %q. The apply waits until it is active again. "+
+				"While it isn't, primary = false makes the permanent address the main one, before the wait.", s))
+		}
+	} else if r.data != nil && !req.Plan.Raw.IsNull() {
+		// Made the main address by hand, before this resource: the plan shows only an addition, so say what it switches.
+		var org, site, hostname types.String
+		resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("organization"), &org)...)
+		resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("site"), &site)...)
+		resp.Diagnostics.Append(resp.Plan.GetAttribute(ctx, path.Root("hostname"), &hostname)...)
+		var now customDomainEnvelope
+		if known(org) && known(site) && known(hostname) {
+			if found, err := r.readPart(ctx, org.ValueString(), site.ValueString(), &now); err == nil && found && now.CustomDomain != nil &&
+				now.CustomDomain.Hostname == hostname.ValueString() {
+				was = types.BoolValue(now.CustomDomain.Primary)
+			}
+		}
 	}
 	if known(will) && was.ValueBool() != will.ValueBool() {
 		resp.Diagnostics.AddWarning("Everyone signs in again", "This plan changes the site's main address: everybody who uses it signs in again once. API and MCP clients keep working on both addresses.")
@@ -328,6 +352,18 @@ func (r *siteDomainActivationResource) Create(ctx context.Context, req resource.
 		return
 	}
 	org, site := plan.Organization.ValueString(), plan.Site.ValueString()
+	if !plan.Primary.ValueBool() {
+		// Before the wait: a domain that broke while it was the main address must not stay it until it works again.
+		var now customDomainEnvelope
+		found, err := r.readPart(ctx, org, site, &now)
+		if err == nil && found && now.CustomDomain != nil && now.CustomDomain.Primary && now.CustomDomain.Hostname == plan.Hostname.ValueString() {
+			_, err = r.domainAction(ctx, org, site, "primary", map[string]any{"primary": false})
+		}
+		if err != nil {
+			addError(&resp.Diagnostics, "Could not make the permanent address the main one", err)
+			return
+		}
+	}
 	if err := r.wait(ctx, org, site, plan.Hostname.ValueString(), time.Duration(plan.TimeoutMinutes.ValueInt64())*time.Minute); err != nil {
 		addError(&resp.Diagnostics, "The custom domain isn't active", err)
 		return
@@ -360,8 +396,25 @@ func (r *siteDomainActivationResource) Update(ctx context.Context, req resource.
 	default:
 		err = changedAttributes([]attributeValues{{"primary", state.Primary, types.BoolValue(now.CustomDomain.Primary), plan.Primary}})
 	}
-	if err == nil && now.CustomDomain.Primary != plan.Primary.ValueBool() {
-		_, err = r.domainAction(ctx, org, site, "primary", map[string]any{"primary": plan.Primary.ValueBool()})
+	setPrimary := func(to bool) {
+		if err == nil && now.CustomDomain.Primary != to {
+			_, err = r.domainAction(ctx, org, site, "primary", map[string]any{"primary": to})
+		}
+	}
+	if !plan.Primary.ValueBool() {
+		setPrimary(false) // before the wait, as in Create
+	}
+	if err == nil && now.CustomDomain.Status != "active" {
+		if waitErr := r.wait(ctx, org, site, plan.Hostname.ValueString(), time.Duration(plan.TimeoutMinutes.ValueInt64())*time.Minute); waitErr != nil {
+			addError(&resp.Diagnostics, "The custom domain isn't active", waitErr)
+			if !plan.Primary.ValueBool() {
+				resp.Diagnostics.Append(resp.State.SetAttribute(ctx, path.Root("primary"), false)...) // written above
+			}
+			return
+		}
+	}
+	if plan.Primary.ValueBool() {
+		setPrimary(true)
 	}
 	if err != nil {
 		addError(&resp.Diagnostics, "Could not change the site's main address", err)
@@ -384,11 +437,11 @@ func (r *siteDomainActivationResource) Read(ctx context.Context, req resource.Re
 		return
 	}
 	v := now.CustomDomain
-	if !found || v == nil || v.Status != "active" || (!state.Hostname.IsNull() && v.Hostname != state.Hostname.ValueString()) {
-		resp.State.RemoveResource(ctx) // gone, replaced, or no longer active: the next apply waits for it again
+	if !found || v == nil || (!state.Hostname.IsNull() && v.Hostname != state.Hostname.ValueString()) {
+		resp.State.RemoveResource(ctx) // gone, or another one
 		return
 	}
-	state.Hostname, state.Primary = types.StringValue(v.Hostname), types.BoolValue(v.Primary)
+	state.Hostname, state.Primary, state.Status = types.StringValue(v.Hostname), types.BoolValue(v.Primary), types.StringValue(v.Status)
 	if state.TimeoutMinutes.IsNull() {
 		state.TimeoutMinutes = types.Int64Value(defaultActivationMinutes) // after an import
 	}

@@ -120,6 +120,9 @@ func TestEndToEndEveryAttributeIsSentOnce(t *testing.T) {
 	for name, configs := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
+			if name == "template option" && h.contract {
+				h.after = append(h.after, func() { h.deleteCreated("mcp-servers/deepwiki") }) // the template makes it, not Terraform
+			}
 			dir := t.TempDir()
 			for _, cfg := range configs {
 				h.apply(dir, cfg)

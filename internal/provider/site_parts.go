@@ -183,7 +183,10 @@ func (r *siteBrandingResource) ModifyPlan(ctx context.Context, req resource.Modi
 		return
 	}
 	plan.Blocked = state.Blocked
-	if plan.Logo.Equal(state.Logo) {
+	switch {
+	case plan.Logo.IsNull():
+		plan.LogoPath = types.StringNull() // also one that somebody added in the dashboard: shown as removed
+	case plan.Logo.Equal(state.Logo):
 		plan.LogoPath = state.LogoPath
 	}
 	if state.Blocked.ValueBool() {
@@ -260,7 +263,7 @@ func (r *siteBrandingResource) Update(ctx context.Context, req resource.UpdateRe
 	}
 	var version *string
 	if err == nil {
-		version, err = r.write(ctx, &plan, !plan.Logo.Equal(state.Logo))
+		version, err = r.write(ctx, &plan, !plan.Logo.Equal(state.Logo) || (plan.Logo.IsNull() && !state.LogoPath.IsNull()))
 	}
 	if err != nil {
 		addError(&resp.Diagnostics, "Could not update the branding", err)

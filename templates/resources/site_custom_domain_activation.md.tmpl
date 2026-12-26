@@ -21,8 +21,9 @@ description: |-
 - `primary = true` sends people to the custom domain; the permanent address always works for API and MCP clients. Everyone
   signs in again once, in either direction: the plan warns.
 - Destroy makes the permanent address the main one again, and changes nothing else.
-- When the domain is no longer active (a DNS record was removed), the next plan shows this resource as to be created: it
-  waits for the domain again.
+- When the domain is no longer active (a DNS record was removed), the next plan shows `status` going back to `active`: the
+  apply waits for it. To send people to the permanent address meanwhile, set `primary = false` (it is applied before the
+  wait), or remove this resource.
 
 {{ .SchemaMarkdown | trimspace }}
 

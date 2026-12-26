@@ -458,6 +458,9 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 				kept = append(kept, a)
 			}
 		}
+		if s.parts != nil {
+			delete(s.parts.guardrails, slug) // stored with the attachment
+		}
 		s.servers = kept
 	case "rate-limit-policies/attach", "rate-limit-policies/tools/attach":
 		p := str("policy")

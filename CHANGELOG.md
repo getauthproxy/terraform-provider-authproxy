@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A policy's conditions, tool rules and other nested settings that come from a module's optional variable no longer fail
+  `terraform validate`.
 - A site that moves to `web` and to a tunnel in one apply no longer fails when its old backend had a path.
 
 ## [0.2.0] - 2026-12-20

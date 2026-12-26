@@ -150,7 +150,8 @@
       "deleteConfirm": "key",
       "list": "export_destinations_list",
       "immutable": [
-        "slug"
+        "slug",
+        "type"
       ]
     },
     {

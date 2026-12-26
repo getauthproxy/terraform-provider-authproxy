@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -315,18 +316,22 @@ func (r *siteAttachmentResource) ModifyPlan(ctx context.Context, req resource.Mo
 		var held, planned types.List
 		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root("tool_rules"), &held)...)
 		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("tool_rules"), &planned)...)
-		if !planned.IsUnknown() {
+		removes := "removes"
+		if planned.IsUnknown() {
+			removes = "may remove (the new rules are known only after the apply)"
+		}
+		{
 			if gone := removedRules(toolRulesBody(held), toolRulesBody(planned), func(toolRule) bool { return true },
 				func(toolRule) string { return "" }); len(gone) > 0 {
 				resp.Diagnostics.AddAttributeWarning(path.Root("tool_rules"), "Tool rules will be removed",
-					fmt.Sprintf("This plan removes %d of the tool rules AuthProxy holds for this server on this site: the tools "+
-						"they covered lose that restriction. tool_rules not set means none; add them to the configuration to keep them.", len(gone)))
+					fmt.Sprintf("This plan %s %d of the tool rules AuthProxy holds for this server on this site: the tools "+
+						"they covered lose that restriction. tool_rules not set means none; add them to the configuration to keep them.", removes, len(gone)))
 			}
 			if gone := removedRules(toolRulesBody(held), toolRulesBody(planned), func(r toolRule) bool { return r.Confirm != "" },
 				func(toolRule) string { return "" }); len(gone) > 0 {
 				resp.Diagnostics.AddAttributeWarning(path.Root("tool_rules"), "People may no longer be asked to confirm tool calls",
-					fmt.Sprintf("This plan removes or changes %d rule(s) with confirm = \"caller\": tools they covered and no other such "+
-						"rule covers will run without anybody confirming the call.", len(gone)))
+					fmt.Sprintf("This plan %s or changes %d rule(s) with confirm = \"caller\": tools they covered and no other such "+
+						"rule covers will run without anybody confirming the call.", removes, len(gone)))
 			}
 		}
 	}
@@ -367,6 +372,36 @@ var attachedThisRun sync.Map // "<type>|<org>/<site>/<key>" → struct{}
 
 func (r *siteAttachmentResource) runKey(org, site, key string) string {
 	return r.kind.typeName + "|" + org + "/" + site + "/" + key
+}
+
+// guardrailsKept: the guardrails of the MCP servers this provider process detached. AuthProxy stores them with the attachment,
+// so a replacement (`-replace`, a taint) would attach the server again without them, and a guardrails resource, which sees
+// no change of its own, would only notice at the next plan. The create of the same attachment gives them back before the
+// server serves.
+var guardrailsKept sync.Map // "<org>/<site>/<key>" → []map[string]any
+
+func (r *siteAttachmentResource) keepGuardrails(ctx context.Context, v attachmentValues) error {
+	var held struct {
+		Guardrails []map[string]any `json:"guardrails"`
+	}
+	err := r.data.client.Do(ctx, http.MethodGet, r.action(v.org, v.site, "guardrails"), url.Values{"mcpServer": {v.key}}, nil, &held)
+	if client.IsNotFound(err) {
+		return nil
+	}
+	for _, g := range held.Guardrails {
+		delete(g, "id") // AuthProxy names them anew
+		delete(g, "last7Days")
+	}
+	if err == nil && len(held.Guardrails) > 0 {
+		guardrailsKept.Store(v.org+"/"+v.site+"/"+v.key, held.Guardrails)
+	}
+	return err
+}
+
+func (r *siteAttachmentResource) keptGuardrails(v attachmentValues) []map[string]any {
+	kept, _ := guardrailsKept.LoadAndDelete(v.org + "/" + v.site + "/" + v.key)
+	list, _ := kept.([]map[string]any)
+	return list
 }
 
 const errTooOld = "The site view has no attachmentEnabled for MCP servers: the AuthProxy dashboard is older than this provider " +
@@ -520,7 +555,8 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 	// that enables or widens it, and after one that disables it.
 	want := canonicalToolRules(toolRulesBody(v.toolRules))
 	if what == "create" {
-		if want == canonicalToolRules(nil) && len(r.settingWrites(v, attachmentState{toolGuard: "off"})) == 0 {
+		guardrails := r.keptGuardrails(v)
+		if len(guardrails) == 0 && want == canonicalToolRules(nil) && len(r.settingWrites(v, attachmentState{toolGuard: "off"})) == 0 {
 			r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
 			return
 		}
@@ -537,6 +573,10 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 		}
 		if err == nil {
 			err = r.writeSettings(ctx, v, made, &res.Site)
+		}
+		if err == nil && len(guardrails) > 0 {
+			err = guardrailsError(r.data.client.Do(ctx, http.MethodPatch, r.action(v.org, v.site, "guardrails"), nil,
+				map[string]any{"mcpServer": v.key, "guardrails": guardrails}, nil))
 		}
 		if err == nil && v.enabled.ValueBool() {
 			var out siteEnvelope
@@ -593,17 +633,32 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 		r.setState(ctx, plan, st, diags, v, r.kind.find(res.Site, v.key))
 		return
 	}
-	// The rules first: refused, nothing else is sent and the attachment stays as it was (the prior state).
+	// Events off before the rules that narrowed them go; then the rules: refused, the attachment stays as it was but for that.
+	eventsOff := held.events && known(v.events) && !v.events.ValueBool()
+	if eventsOff {
+		off := v
+		off.toolGuard = types.StringNull()
+		if err := r.writeSettings(ctx, off, held, nil); err != nil {
+			addError(diags, "Could not turn the server's events off (nothing else was changed)", err)
+			return
+		}
+		held.events = false
+		diags.Append(st.SetAttribute(ctx, path.Root("events"), false)...)
+	}
 	if !sameRules {
 		res, err := r.writeToolRules(ctx, v, held)
 		if err != nil {
-			addError(diags, "Could not update the tool rules (nothing else was changed)", err)
+			what := "Could not update the tool rules (nothing else was changed)"
+			if eventsOff {
+				what, err = "Could not update the tool rules (only the server's events were turned off)", partlyWritten{err}
+			}
+			addError(diags, what, err)
 			return
 		}
 		res.warn(diags)
 	}
 	if err := r.writeSettings(ctx, v, held, nil); err != nil {
-		if !sameRules {
+		if !sameRules || eventsOff {
 			err = partlyWritten{err}
 		}
 		addError(diags, "Could not update the attachment's settings", err)
@@ -820,6 +875,12 @@ func (r *siteAttachmentResource) Delete(ctx context.Context, req resource.Delete
 		return // its replacement attached it in this apply and keeps it
 	}
 	unlock := lockSite(v.org, v.site)
+	if r.kind.mcp {
+		if err := r.keepGuardrails(ctx, v); err != nil {
+			resp.Diagnostics.AddWarning("The server's guardrails could not be read before it was detached",
+				fmt.Sprintf("Detaching %q from %q removes its guardrails there. If this apply attaches it again, check them afterwards: %s", v.key, v.site, err))
+		}
+	}
 	err := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "detach"), nil, map[string]any{r.kind.keyInput: v.key}, nil)
 	unlock()
 	var apiErr *client.APIError

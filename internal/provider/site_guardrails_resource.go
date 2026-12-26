@@ -249,22 +249,23 @@ func (r *siteGuardrailsResource) ValidateConfig(ctx context.Context, req resourc
 			}
 			names[n.ValueString()] = true
 		}
-		does := 0
+		does, open := 0, false // open: a value that may still turn out null
 		for _, k := range []string{"limits", "refuse", "hide"} {
-			if !a[k].IsNull() {
+			if known(a[k]) {
 				does++
 			}
+			open = open || a[k].IsUnknown()
 		}
-		if does != 1 {
+		if does > 1 || (does == 0 && !open) {
 			bad(at, "a guardrail does one thing: set one of limits, refuse and hide")
 		}
-		if !a["otherwise"].IsNull() && a["limits"].IsNull() {
+		if known(a["otherwise"]) && a["limits"].IsNull() {
 			bad(at.AtName("otherwise"), "otherwise goes with limits")
 		}
-		if !a["also"].IsNull() && a["hide"].IsNull() {
+		if known(a["also"]) && a["hide"].IsNull() {
 			bad(at.AtName("also"), "also goes with hide")
 		}
-		if !a["leave"].IsNull() && !a["limits"].IsNull() {
+		if known(a["leave"]) && known(a["limits"]) {
 			bad(at.AtName("leave"), "leave goes with refuse or hide")
 		}
 		limits, ok := a["limits"].(types.List)
@@ -280,20 +281,25 @@ func (r *siteGuardrailsResource) ValidateConfig(ctx context.Context, req resourc
 				continue
 			}
 			l, lp := lo.Attributes(), at.AtName("limits").AtListIndex(j)
-			set := func(k string) bool { return !l[k].IsNull() }
-			abouts := 0
-			for _, is := range []bool{set("min") || set("max"), set("one_of"), set("one_of_numbers"), set("equals"), set("email_domains"), set("web_hosts")} {
-				if is {
+			set := func(k string) bool { return known(l[k]) }
+			null := func(k string) bool { return l[k].IsNull() }
+			abouts, open := 0, l["min"].IsUnknown() || l["max"].IsUnknown()
+			if set("min") || set("max") {
+				abouts++
+			}
+			for _, k := range []string{"one_of", "one_of_numbers", "equals", "email_domains", "web_hosts"} {
+				if set(k) {
 					abouts++
 				}
+				open = open || l[k].IsUnknown()
 			}
-			if abouts != 1 {
+			if abouts > 1 || (abouts == 0 && !open) {
 				bad(lp, "a condition says one thing: min and max, or one of one_of, one_of_numbers, equals, email_domains and web_hosts")
 			}
-			if set("as_text") && !set("min") && !set("max") {
+			if set("as_text") && null("min") && null("max") {
 				bad(lp.AtName("as_text"), "as_text goes with min and max")
 			}
-			if set("ignore_case") && !set("one_of") {
+			if set("ignore_case") && null("one_of") {
 				bad(lp.AtName("ignore_case"), "ignore_case goes with one_of")
 			}
 		}
@@ -357,6 +363,27 @@ func guardrailsBody(list []guardrailModel, stored []guardrailView) []guardrail {
 		out = append(out, g)
 	}
 	return out
+}
+
+// inHeldOrder: the list with each set (refuse, hide, also) in the order AuthProxy holds it when it has the same members. AuthProxy
+// compares them in order: another one reads as a changed guardrail, which asks for a confirmation and resets a trial's counts.
+func inHeldOrder(list []guardrail, held []guardrailView) []guardrail {
+	for i := range list {
+		for _, h := range held {
+			if h.ID != list[i].ID || h.ID == "" {
+				continue
+			}
+			for _, p := range []struct {
+				to   *[]string
+				from []string
+			}{{&list[i].Refuse, h.Refuse}, {&list[i].Hide, h.Hide}, {&list[i].Also, h.Also}} {
+				if slices.Equal(sortedCopy(*p.to), sortedCopy(p.from)) {
+					*p.to = p.from
+				}
+			}
+		}
+	}
+	return list
 }
 
 // canonicalGuardrail: a guardrail as a comparable text, its id apart.
@@ -498,18 +525,28 @@ func (r *siteGuardrailsResource) ModifyPlan(ctx context.Context, req resource.Mo
 	}
 	var planned []guardrail
 	if !req.Plan.Raw.IsNull() {
-		if !req.Plan.Raw.IsFullyKnown() {
-			return // values the apply knows; it sends the confirmation then
-		}
-		var plan siteGuardrailsModel
-		if resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...); resp.Diagnostics.HasError() {
+		var list types.List
+		if resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root("guardrails"), &list)...); resp.Diagnostics.HasError() {
 			return
 		}
-		planned = guardrailsBody(plan.Guardrails, nil)
+		// One that isn't known yet counts as changed: the apply would weaken it without another word.
+		var sure []attr.Value
+		for _, e := range list.Elements() {
+			if raw, err := e.ToTerraformValue(ctx); err == nil && raw.IsFullyKnown() {
+				sure = append(sure, e)
+			}
+		}
+		var models []guardrailModel
+		if len(sure) > 0 {
+			if resp.Diagnostics.Append(types.ListValueMust(list.ElementType(ctx), sure).ElementsAs(ctx, &models, false)...); resp.Diagnostics.HasError() {
+				return
+			}
+		}
+		planned = guardrailsBody(models, nil)
 	}
 	if gone := weakened(guardrailsBody(state.Guardrails, nil), planned); len(gone) > 0 {
 		resp.Diagnostics.AddWarning("Enforced guardrails change",
-			fmt.Sprintf("This plan removes, changes or moves to trial guardrails that are enforced now: %s.", strings.Join(gone, ", ")))
+			fmt.Sprintf("This plan removes, changes or moves to trial guardrails that are enforced now (or may, where a value is known only after the apply): %s.", strings.Join(gone, ", ")))
 	}
 }
 
@@ -559,7 +596,7 @@ func (r *siteGuardrailsResource) save(ctx context.Context, plan *siteGuardrailsM
 	}
 	var out guardrailsAnswer
 	if err == nil {
-		list := guardrailsBody(plan.Guardrails, held.Guardrails)
+		list := inHeldOrder(guardrailsBody(plan.Guardrails, held.Guardrails), held.Guardrails)
 		body := map[string]any{"mcpServer": server, "guardrails": list}
 		if held.Revision != "" {
 			body["revision"] = held.Revision

@@ -36,15 +36,14 @@ resource "authproxy_site_mcp_guardrails" "billing" {
 
   guardrails = [
     {
+      # No mode: a trial. Nothing is refused or hidden yet, only counted; read the counts, then set mode = "enforce".
       name   = "Refunds up to 100"
       tools  = ["create_refund"]
-      mode   = "enforce"
       limits = [{ argument = "amount", min = 0, max = 100 }]
       # Above that, the person whose agent calls has to confirm.
       otherwise = "ask"
     },
     {
-      # No mode: a trial. Nothing is hidden yet, only counted.
       name  = "No card numbers in answers"
       tools = ["*"]
       hide  = ["card"]
@@ -59,7 +58,10 @@ resource "authproxy_site_mcp_guardrails" "billing" {
 - A create never overwrites what was set in the dashboard: it stops and names the `terraform import` command. Destroy
   removes it. Removed outside Terraform, the next plan sets it again.
 - The whole list for one server on one site. Take `mcp_server` from the `authproxy_site_mcp_server`, so that the server is
-  attached first. Detaching the server removes its guardrails.
+  attached first. Detaching the server removes its guardrails; replacing its attachment in one apply (`-replace`) gives
+  them back before the server serves.
+- **The first apply attaches the server, then sets its guardrails**: for a moment, or for good when AuthProxy refuses one,
+  the server serves without them. Where that matters, attach it with `enabled = false`, apply, then set it to `true`.
 - **Start with a trial**, read the counts in the dashboard, then set `mode = "enforce"`. A plan that removes, changes or
   moves to trial an enforced guardrail warns.
 - A guardrail is known by its `name`: renaming one makes a new one, whose counts start at zero.

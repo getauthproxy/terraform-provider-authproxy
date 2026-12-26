@@ -258,7 +258,7 @@ func TestEndToEndSiteMCPGuardrails(t *testing.T) {
 
 	// Weakening an enforced one warns, and goes through.
 	writeConfig(t, dir, guardrailConfig(cards))
-	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(oneLine(out), "enforced now: No tokens in.") {
+	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(oneLine(out), "after the apply): No tokens in.") {
 		t.Fatalf("no warning (%d):\n%s", code, out)
 	}
 	h.apply(dir, guardrailConfig(cards))

@@ -225,28 +225,29 @@ func validateToolRules(l types.List, diags *diag.Diagnostics) {
 				kinds[k] = true
 			}
 		}
-		set := func(k string) bool { return !a[k].IsNull() }
+		// A value known only later may still be null: it is neither given nor missing.
+		given, missing := func(k string) bool { return known(a[k]) }, func(k string) bool { return a[k].IsNull() }
 		named := kinds["tool"] || kinds["prompt"] || kinds["event"]
-		if !set("policies") && !set("confirm") {
+		if missing("policies") && missing("confirm") {
 			bad("policies", "give the access policies that may use these tools, or confirm = \"caller\"")
 		}
-		if set("confirm") && (kinds["prompt"] || kinds["resource"] || kinds["event"]) {
+		if given("confirm") && (kinds["prompt"] || kinds["resource"] || kinds["event"]) {
 			bad("confirm", "only tool calls can be confirmed: make the rule's kinds tool only")
 		}
 		tools, _ := a["tools"].(types.List)
-		if set("except") && !set("tools") {
+		if given("except") && missing("tools") {
 			bad("except", "an except needs a tools list to take names out of")
 		}
-		if set("except") && !named {
+		if given("except") && !named {
 			bad("except", "except takes tool, prompt or event names out of a rule (kinds must include one of them)")
 		}
-		if set("uris") && !kinds["resource"] {
+		if given("uris") && !kinds["resource"] {
 			bad("uris", "URIs need kinds to include resource")
 		}
-		if named && !set("tools") {
+		if named && missing("tools") {
 			bad("tools", "list the tool, prompt or event names this rule covers (exact, prefix*, or * for every one), or make kinds resource only")
 		}
-		if kinds["resource"] && !named && !set("uris") && !(known(tools) && slices.Contains(listStrings(tools), "*")) {
+		if kinds["resource"] && !named && missing("uris") && !tools.IsUnknown() && !slices.Contains(listStrings(tools), "*") {
 			bad("uris", "list the resource URI prefixes this rule covers (or tools = [\"*\"] for every resource)")
 		}
 		if p, ok := a["policies"].(types.Set); ok && known(p) {

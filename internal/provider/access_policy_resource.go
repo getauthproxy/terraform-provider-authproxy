@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/getauthproxy/terraform-provider-authproxy/internal/client"
 )
@@ -306,6 +307,9 @@ func (r *accessPolicyResource) ModifyPlan(ctx context.Context, req resource.Modi
 // ValidateConfig: the checks across fields (one of in / not_in, non-empty lists).
 func (r *accessPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var cfg accessPolicyModel
+	if unknownStructure(req.Config.Raw) {
+		return // a whole condition from a variable or another resource: checked once it is known, and by AuthProxy
+	}
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() || cfg.Rules == nil {
 		return
@@ -682,4 +686,25 @@ func (r *accessPolicyResource) Delete(ctx context.Context, req resource.DeleteRe
 
 func (r *accessPolicyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	importEntity(ctx, req, resp)
+}
+
+// unknownStructure: whether an object, or a list or set of objects, isn't known yet: the models can't hold one.
+func unknownStructure(raw tftypes.Value) bool {
+	found := false
+	_ = tftypes.Walk(raw, func(_ *tftypes.AttributePath, v tftypes.Value) (bool, error) {
+		if v.IsKnown() {
+			return !found, nil
+		}
+		t := v.Type()
+		switch c := t.(type) {
+		case tftypes.List:
+			t = c.ElementType
+		case tftypes.Set:
+			t = c.ElementType
+		}
+		_, object := t.(tftypes.Object)
+		found = found || object
+		return false, nil
+	})
+	return found
 }

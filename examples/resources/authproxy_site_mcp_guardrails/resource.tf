@@ -22,15 +22,14 @@ resource "authproxy_site_mcp_guardrails" "billing" {
 
   guardrails = [
     {
+      # No mode: a trial. Nothing is refused or hidden yet, only counted; read the counts, then set mode = "enforce".
       name   = "Refunds up to 100"
       tools  = ["create_refund"]
-      mode   = "enforce"
       limits = [{ argument = "amount", min = 0, max = 100 }]
       # Above that, the person whose agent calls has to confirm.
       otherwise = "ask"
     },
     {
-      # No mode: a trial. Nothing is hidden yet, only counted.
       name  = "No card numbers in answers"
       tools = ["*"]
       hide  = ["card"]

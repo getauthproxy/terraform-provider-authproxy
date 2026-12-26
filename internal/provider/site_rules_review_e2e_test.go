@@ -23,9 +23,9 @@ func TestEndToEndToolRulesAreCheckedInThePlan(t *testing.T) {
 	}
 	for _, c := range []struct{ rules, want string }{
 		{`{ except = ["a"], policies = ["p"] }`, "an except needs a tools list"},
-		{`{ kinds = ["resource"], tools = ["*"], except = ["a"], policies = ["p"] }`, "except takes tool or prompt names"},
+		{`{ kinds = ["resource"], tools = ["*"], except = ["a"], policies = ["p"] }`, "except takes tool, prompt or event names"},
 		{`{ tools = ["a"], uris = ["file://"], policies = ["p"] }`, "URIs need kinds to include resource"},
-		{`{ kinds = ["tool", "resource"], uris = ["file://"], policies = ["p"] }`, "list the tool or prompt names"},
+		{`{ kinds = ["tool", "resource"], uris = ["file://"], policies = ["p"] }`, "list the tool, prompt or event names"},
 		{`{ kinds = ["resource"], policies = ["p"] }`, "list the resource URI prefixes"},
 		{`{ kinds = ["resource"], tools = ["a"], policies = ["p"] }`, "list the resource URI prefixes"},
 		{fmt.Sprintf(`{ tools = ["a"], policies = [%s] }, { tools = ["b"], policies = [%s] }`, strings.Join(many, ","), strings.Join(others, ",")),
