@@ -38,6 +38,10 @@ type fakeAPI struct {
 	idJagOff bool
 	// toolGuardOff: TOOL_GUARD is off (turning the change guard on answers 503).
 	toolGuardOff bool
+	// signInPageDown: the site's app doesn't answer the sign-in page. domainChecks: checks until a custom domain is active
+	// (0: the first one; negative: never).
+	signInPageDown bool
+	domainChecks   int
 	// member: the caller is a member (lib/permissions.ts: sites:create and sites:edit, not sites:delete nor the
 	// owner/admin site switches).
 	member bool

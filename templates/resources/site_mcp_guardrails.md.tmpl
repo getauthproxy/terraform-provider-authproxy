@@ -1,0 +1,43 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Sites"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- A create never overwrites what was set in the dashboard: it stops and names the `terraform import` command. Destroy
+  removes it. Removed outside Terraform, the next plan sets it again.
+- The whole list for one server on one site. Take `mcp_server` from the `authproxy_site_mcp_server`, so that the server is
+  attached first. Detaching the server removes its guardrails.
+- **Start with a trial**, read the counts in the dashboard, then set `mode = "enforce"`. A plan that removes, changes or
+  moves to trial an enforced guardrail warns.
+- A guardrail is known by its `name`: renaming one makes a new one, whose counts start at zero.
+- **Under a limit, an argument nobody has accepted is refused.** Those the server declares when the limit is made are
+  accepted. Later ones, and those of a server that can't be asked (each person's own account, a tunnel), are accepted by a
+  person in the dashboard, never by Terraform. An enforced limit on such a server is refused until then: apply it as a
+  trial first.
+- Tool rules (`tool_rules` of `authproxy_site_mcp_server`) are kept apart, and neither write touches the other.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<site>/<mcp_server>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

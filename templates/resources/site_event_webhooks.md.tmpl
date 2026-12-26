@@ -1,0 +1,36 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Sites"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- A create never overwrites what was set in the dashboard: it stops and names the `terraform import` command. Destroy
+  removes it. Removed outside Terraform, the next plan sets it again.
+- MCP sites only. The list is about where events may go; which events a person may subscribe to is decided by the site's
+  access policies and by tool rules of kind `event` on `authproxy_site_mcp_server`.
+- The plan needs a role that may read the site's logs (members, admins and owners).
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<site>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

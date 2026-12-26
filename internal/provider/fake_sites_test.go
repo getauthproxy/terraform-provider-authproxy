@@ -35,6 +35,7 @@ type fakeSite struct {
 	limits         map[string]string // scope → policy
 	tools          []string          // tool rules, in attach order
 	toolPolicy     map[string]string
+	parts          *fakeParts // fake_site_parts_test.go
 }
 
 var fakeNamespaceRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -216,7 +217,7 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		}
 		return true
 	}
-	if f.siteSetting(s, action, body, reply, refuse) {
+	if f.sitePart(s, r, action, body, reply, refuse) || f.siteSetting(s, action, body, reply, refuse) {
 		return
 	}
 	switch action {

@@ -21,7 +21,6 @@ var notYet = map[string]string{
 	"export_destination":                "the next pull requests",
 	"connection_provider":               "the next pull requests",
 	"service_account_workload_identity": "the next pull requests",
-	"site_custom_domain":                "the next pull requests",
 }
 
 // siteWrites: what authproxy_site does with each of the site's x-resources updates: the URL segment it writes, or why
@@ -44,16 +43,21 @@ var siteWrites = map[string]string{
 	"sites_update_app_address":         "app-address",
 	"sites_update_mcp_tool_guard":      "elsewhere: authproxy_site_mcp_server writes mcp-servers/tool-guard (keyed by the attachment)",
 	"sites_update_mcp_events":          "elsewhere: authproxy_site_mcp_server writes mcp-servers/events (keyed by the attachment)",
-	"sites_update_mcp_guardrails":      "later",
-	"sites_update_event_webhooks":      "later",
-	"sites_update_branding":            "later",
-	"sites_update_sign_in_page":        "later",
+	"sites_update_mcp_guardrails":      "elsewhere: authproxy_site_mcp_guardrails writes mcp-servers/guardrails (it depends on an MCP server attachment)",
+	"sites_update_event_webhooks":      "elsewhere: authproxy_site_event_webhooks writes event-webhooks",
+	"sites_update_branding":            "elsewhere: authproxy_site_branding writes branding",
+	"sites_update_sign_in_page":        "elsewhere: authproxy_site_sign_in_page writes sign-in-page (the page must be deployed first)",
 	"sites_update_mcp_tool_rules":      "elsewhere: authproxy_site_mcp_server writes mcp-servers/tool-rules (keyed by the attachment)",
 }
 
 // siteSettingTypes: the resources that are one of the site's x-resources updates, split from authproxy_site because
 // AuthProxy checks them against the site's attachments (ADR-067 §16); not in x-resources themselves.
-var siteSettingTypes = map[string]string{"site_backend_auth": "sites_update_backend_auth", "site_code_mode": "sites_update_code_mode"}
+var siteSettingTypes = map[string]string{"site_backend_auth": "sites_update_backend_auth", "site_code_mode": "sites_update_code_mode",
+	"site_branding": "sites_update_branding", "site_sign_in_page": "sites_update_sign_in_page", "site_event_webhooks": "sites_update_event_webhooks",
+	"site_mcp_guardrails": "sites_update_mcp_guardrails"}
+
+// helperTypes: resources with no write of their own in x-resources: they belong to another one.
+var helperTypes = map[string]string{"site_custom_domain_activation": "site_custom_domain"}
 
 // xResources: the `x-resources` section of the dashboard's OpenAPI document (ADR-067 §5), kept whole in
 // testdata/x-resources.json so a changed operation (an added `sites_update_*`, a renamed op, a new attachment key) is
@@ -143,7 +147,7 @@ func TestEveryRegistryResourceIsCoveredOrNotYet(t *testing.T) {
 		if op, ok := siteSettingTypes[typ]; ok && slices.Contains(siteOps, op) {
 			continue // one of the site's updates, as its own resource (provider side, ADR-067 §16)
 		}
-		if !known[typ] {
+		if !known[typ] && !known[helperTypes[typ]] {
 			t.Errorf("authproxy_%s isn't in x-resources: is the snapshot stale?", typ)
 		}
 	}
@@ -264,7 +268,8 @@ var elsewhereRE = regexp.MustCompile(`^elsewhere: (authproxy_site_[a-z_]+) write
 func TestSiteSettingResourcesWriteTheirSegment(t *testing.T) {
 	segments := map[string]string{}
 	for _, r := range []*siteSettingBase{&newSiteBackendAuthResource().(*siteBackendAuthResource).siteSettingBase,
-		&newSiteCodeModeResource().(*siteCodeModeResource).siteSettingBase} {
+		&newSiteCodeModeResource().(*siteCodeModeResource).siteSettingBase, &newSiteBrandingResource().(*siteBrandingResource).siteSettingBase,
+		&newSiteSignInPageResource().(*siteSignInPageResource).siteSettingBase, &newSiteEventWebhooksResource().(*siteEventWebhooksResource).siteSettingBase} {
 		segments["authproxy_"+r.typeName] = r.segment
 	}
 	found := 0
