@@ -15,8 +15,9 @@ description: |-
 
 ## Behaviour
 
-One rule: `effect` (`allow`, the default, or `deny`) and `rules`, whose conditions must all hold (values inside one
-condition are alternatives). Deny wins over allow; the order of a site's policies never changes who gets in.
+One rule: `effect` (`allow`, the default, or `deny`) and `rules`. `emails` and `domains` are alternatives: the rule matches
+somebody in either one. Every other condition given must hold too (the values inside one condition are alternatives). For
+"these people *and* everybody of that group", write two policies. Deny wins over allow; the order of a site's policies never changes who gets in.
 
 - Conditions: `emails`, `domains` (lowercase; `*` alone admits every signed-in user), `require_identity_providers`
   (with Entra `tenants` for the built-in `microsoft`), `service_accounts`, `ip_ranges` and `countries` (`in` or

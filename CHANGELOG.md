@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The access policy's page says how `emails` and `domains` combine: somebody in either one matches, and every other
+  condition must hold too. It read as if both had to match, and as if a group or a claim alone admitted nobody.
 - A site that moves to `web` and to a tunnel in one apply no longer fails when its old backend had a path.
 
 ## [0.2.0] - 2026-12-20
