@@ -1,0 +1,42 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Organization entities"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- `url_wo` and the headers' values are write-only: never in the state. AuthProxy shows only the URL's `host`, so a change of
+  the host is seen (also one made in the dashboard); for another path or query, change `url_wo_version`, for another header
+  value `headers_wo_version`.
+- A new host takes the headers' values along: the plan warns. Every owner is emailed when a destination is made, and when its
+  URL changes.
+- AuthProxy generates a webhook's signing secret and shows it once: Terraform never stores it (the plan warns on create). To
+  read one, rotate it in the dashboard or with `authproxy export-destinations rotate-secret` (see its `--help`).
+- `sites` not set means every site, also later ones.
+- After 24 hours of failures AuthProxy pauses the deliveries, and a plan warns. Resume it in the dashboard once the endpoint
+  works; it goes on where it stopped.
+- `paused = true` on a new destination: it is made, then paused at once.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<slug>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

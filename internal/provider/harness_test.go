@@ -120,7 +120,8 @@ const hiddenOrgSlug = "tf-contract-no-such-org"
 // managedCollections: the collections this provider has resources for. Contract mode refuses to start on an
 // organization that already holds any of their entities (built-ins aside): its cleanup deletes what the provider
 // created, so it must never share an organization with real data.
-var managedCollections = []string{"service-accounts", "identity-providers", "access-policies", "rate-limit-policies", "mcp-servers", "registered-clients"}
+var managedCollections = []string{"service-accounts", "identity-providers", "access-policies", "rate-limit-policies", "mcp-servers", "registered-clients",
+	"export-destinations", "connection-providers"}
 
 // contractURL checks AUTHPROXY_CONTRACT_URL: a loopback http(s) URL only (the harness acts as an owner there).
 func contractURL(base string) (*url.URL, error) {

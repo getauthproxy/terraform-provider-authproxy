@@ -1,0 +1,43 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Organization entities"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- **Two applies**: `redirect_uri` exists only once the provider does. Apply without `client_id`, register an app with that URI
+  at the provider, then set `client_id` and `client_secret_wo`. A `client_id` set in the dashboard is left alone while the
+  configuration has none.
+- `client_secret_wo` is write-only: never in the state. It is sent again when `client_secret_wo_version` or `client_id`
+  changes, and with a new endpoint, `issuer` or `tenant` (AuthProxy then forgets the stored one; the plan warns).
+- **A change of `client_id`, `scopes`, an endpoint, `issuer`, `tenant`, `account` or an added host disconnects everyone
+  connected.** AuthProxy refuses it while anyone is, and says how many. `confirm_invalidate = true` accepts it: remove it
+  after the apply.
+- `allowed_hosts` decides who receives people's tokens. With a template it lists only what you add to the template's hosts.
+- A provider that AuthProxy set up from an MCP server's own sign-in can be imported (write its endpoints as they are); only its
+  name, description, scopes and `enabled` can change.
+- Destroy revokes everyone's connection. One that an MCP server still uses can't be destroyed (`in_use`).
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<slug>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}
