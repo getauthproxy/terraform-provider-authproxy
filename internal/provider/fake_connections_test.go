@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 )
 
 // connections answers their routes; false for another one.
@@ -40,6 +41,10 @@ func (f *fakeAPI) workloadIdentities(parts []string, body map[string]any, reply 
 	account, ok := f.accounts[parts[3]]
 	if !ok {
 		refuse(404, "not_found", "Service account not found")
+		return
+	}
+	if parts[4] == "tokens" {
+		f.serviceTokens(account, parts, body, reply)
 		return
 	}
 	list := account["federatedCredentials"].([]any)
@@ -103,6 +108,22 @@ func (f *fakeAPI) workloadIdentities(parts []string, body map[string]any, reply 
 		return
 	}
 	refuse(404, "not_found", "Federated identity not found")
+}
+
+func (f *fakeAPI) serviceTokens(account map[string]any, parts []string, body map[string]any, reply func(int, any)) {
+	list := account["tokens"].([]any)
+	if len(parts) == 6 {
+		account["tokens"] = slices.DeleteFunc(slices.Clone(list), func(t any) bool { return t.(map[string]any)["id"] == body["tokenId"] })
+		reply(200, map[string]any{"success": true})
+		return
+	}
+	f.seq++
+	id, end := fmt.Sprintf("tok-%d", f.seq), any(nil)
+	if d, ok := body["expiresInDays"].(float64); ok {
+		end = time.Now().UTC().Add(time.Duration(d) * 24 * time.Hour).Format("2006-01-02T15:04:05.000Z")
+	}
+	account["tokens"] = append(list, map[string]any{"id": id, "name": body["name"], "scopes": "mcp:use", "createdAt": time.Now().UTC().Format(time.RFC3339), "lastUsedAt": nil, "expiresAt": end})
+	reply(200, map[string]any{"revealedCredential": "ap_st_value_of_" + id, "tokenId": id, "expiresAt": end})
 }
 
 // entity: list, get, create, update and delete of an organization entity; build makes the next view, or says why not.

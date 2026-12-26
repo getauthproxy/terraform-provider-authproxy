@@ -68,6 +68,9 @@ func TestEndToEndExamplesAreValid(t *testing.T) {
 			files, err := filepath.Glob(filepath.Join(examplesDir, dir, "*.tf"))
 			must(t, err)
 			for _, f := range files {
+				if filepath.Base(f) == "import-by-identity.tf" && !h.importsByIdentity() {
+					continue
+				}
 				raw, err := os.ReadFile(f)
 				must(t, err)
 				must(t, os.WriteFile(filepath.Join(tmp, "example_"+filepath.Base(f)), raw, 0o600))

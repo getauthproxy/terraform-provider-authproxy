@@ -64,7 +64,7 @@ Import by id, `<organization>/<site>/<service_account>`:
 terraform import 'authproxy_site_service_account.deploy' 'acme/internal-api/deploy-pipeline'
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {

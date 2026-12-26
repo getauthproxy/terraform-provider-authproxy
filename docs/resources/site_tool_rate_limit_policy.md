@@ -79,7 +79,7 @@ Import by id, `<organization>/<site>/<tool>`:
 terraform import 'authproxy_site_tool_rate_limit_policy.wiki' 'acme/agents/wiki__*'
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {

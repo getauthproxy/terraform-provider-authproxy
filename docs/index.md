@@ -54,8 +54,9 @@ provider "authproxy" {
 }
 ```
 
-Terraform 1.11 or later (write-only arguments keep secrets out of state). Importing with an `identity` block needs
-Terraform 1.12.
+Terraform or OpenTofu 1.11 or later (write-only arguments keep secrets out of state). Importing with an `identity` block
+needs 1.12. Terraform 1.11.0 itself fails on a variable that is both `sensitive` and `ephemeral`, as in the examples:
+use 1.11.1 or later.
 
 ## Secrets stay out of state
 

@@ -62,7 +62,7 @@ Import by id, `<organization>/<site>/<access_policy>`:
 terraform import 'authproxy_site_access_policy.engineering' 'acme/admin/engineering'
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {

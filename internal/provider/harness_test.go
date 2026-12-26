@@ -392,6 +392,18 @@ func (h *harness) indentState(dir string) {
 	}
 }
 
+// importsByIdentity: whether an import block takes an identity here (Terraform 1.12 and OpenTofu 1.12 on).
+func (h *harness) importsByIdentity() bool {
+	h.t.Helper()
+	out, err := exec.Command(h.tfPath, "version", "-json").Output()
+	must(h.t, err)
+	var v struct {
+		Version string `json:"terraform_version"`
+	}
+	must(h.t, json.Unmarshal(out, &v))
+	return !strings.HasPrefix(v.Version, "1.11.")
+}
+
 func (h *harness) apply(dir, config string) string {
 	h.t.Helper()
 	writeConfig(h.t, dir, config)
