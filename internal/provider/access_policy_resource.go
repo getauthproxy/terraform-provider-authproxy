@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 
 	"github.com/getauthproxy/terraform-provider-authproxy/internal/client"
 )
@@ -64,6 +65,7 @@ type policyRulesModel struct {
 	Groups                   *policyGroupsModel    `tfsdk:"groups"`
 	Claim                    *policyClaimModel     `tfsdk:"claim"`
 	GitHub                   *policyGitHubModel    `tfsdk:"github"`
+	Clients                  *policyClientsModel   `tfsdk:"clients"`
 }
 
 type idpRequirementModel struct {
@@ -90,6 +92,11 @@ type policyClaimModel struct {
 type policyGitHubModel struct {
 	Orgs  types.Set `tfsdk:"orgs"`
 	Teams types.Set `tfsdk:"teams"`
+}
+
+type policyClientsModel struct {
+	Registered types.Set `tfsdk:"registered"`
+	Hosts      types.Set `tfsdk:"hosts"`
 }
 
 // The API's view (the part the resource reads).
@@ -125,6 +132,12 @@ type accessPolicyView struct {
 			Orgs  []string `json:"orgs"`
 			Teams []string `json:"teams"`
 		} `json:"github"`
+		Clients *struct {
+			Registered []struct {
+				RegisteredClient string `json:"registeredClient"`
+			} `json:"registered"`
+			Hosts []string `json:"hosts"`
+		} `json:"clients"`
 	} `json:"rules"`
 	RulesEditable  bool     `json:"rulesEditable"`
 	AllowsEveryone bool     `json:"allowsEveryone"`
@@ -134,7 +147,7 @@ type accessPolicyView struct {
 }
 
 var knownRuleKeys = map[string]bool{"emails": true, "domains": true, "requireIdentityProviders": true, "serviceAccounts": true,
-	"ipRanges": true, "countries": true, "groups": true, "claim": true, "github": true}
+	"ipRanges": true, "countries": true, "groups": true, "claim": true, "github": true, "clients": true}
 
 func (v *accessPolicyView) UnmarshalJSON(raw []byte) error {
 	type plain accessPolicyView
@@ -259,6 +272,15 @@ func (r *accessPolicyResource) Schema(_ context.Context, _ resource.SchemaReques
 							"orgs":  strSet("Organization logins (lowercase).", lowerTrimmed(160), 100, true),
 							"teams": strSet("Teams as `org/team-slug` (lowercase).", lowerTrimmed(160), 100, true),
 						}},
+					"clients": schema.SingleNestedAttribute{Optional: true,
+						MarkdownDescription: "The app a request comes from: any of these registered clients or websites. For `mcp` and `api` " +
+							"sites (a browser on a `web` site is no app, so an allow with it admits nobody there), and not together " +
+							"with `service_accounts`. A deny that names a website also refuses every app AuthProxy can't identify.",
+						Attributes: map[string]schema.Attribute{
+							"registered": strSet("Registered clients of the organization (by slug), confidential ones only: they prove "+
+								"themselves with their secret.", slugValue(), 100, true),
+							"hosts": strSet("Websites that receive the sign-in, as exact lowercase host names (`claude.ai`).", lowerTrimmed(253), 100, true),
+						}},
 				}},
 			"access_policy_id": schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "AuthProxy's internal id."},
 			"allows_everyone":  schema.BoolAttribute{Computed: true, MarkdownDescription: "True when the policy admits every signed-in user."},
@@ -285,6 +307,9 @@ func (r *accessPolicyResource) ModifyPlan(ctx context.Context, req resource.Modi
 // ValidateConfig: the checks across fields (one of in / not_in, non-empty lists).
 func (r *accessPolicyResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var cfg accessPolicyModel
+	if unknownStructure(req.Config.Raw) {
+		return // a whole condition from a variable or another resource: checked once it is known, and by AuthProxy
+	}
 	resp.Diagnostics.Append(req.Config.Get(ctx, &cfg)...)
 	if resp.Diagnostics.HasError() || cfg.Rules == nil {
 		return
@@ -319,6 +344,14 @@ func (r *accessPolicyResource) ValidateConfig(ctx context.Context, req resource.
 	if g := cfg.Rules.GitHub; g != nil && !g.Orgs.IsUnknown() && !g.Teams.IsUnknown() && len(g.Orgs.Elements())+len(g.Teams.Elements()) == 0 {
 		resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("github"), "Invalid condition",
 			"Give at least one organization or team. Leave the condition out for none.")
+	}
+	if c := cfg.Rules.Clients; c != nil && !c.Registered.IsUnknown() && !c.Hosts.IsUnknown() && len(c.Registered.Elements())+len(c.Hosts.Elements()) == 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("clients"), "Invalid condition",
+			"Give at least one registered client or website. Leave the condition out for none.")
+	}
+	if cfg.Rules.Clients != nil && len(cfg.Rules.ServiceAccounts.Elements()) > 0 {
+		resp.Diagnostics.AddAttributeError(path.Root("rules").AtName("clients"), "Invalid condition",
+			"A service account uses no app, so a policy with both matches nobody: use two policies.")
 	}
 	if c := cfg.Rules.Claim; c != nil && !c.Values.IsUnknown() {
 		google := !c.IdentityProvider.IsUnknown() && c.IdentityProvider.ValueString() == "google"
@@ -420,6 +453,7 @@ func (m *policyRulesModel) rulesBody() map[string]any {
 		"groups":                   nil,
 		"claim":                    nil,
 		"github":                   nil,
+		"clients":                  nil,
 	}
 	inNotIn := func(l *inNotInModel) any {
 		if l == nil {
@@ -444,6 +478,9 @@ func (m *policyRulesModel) rulesBody() map[string]any {
 	}
 	if g := m.GitHub; g != nil {
 		b["github"] = map[string]any{"orgs": setStrings(g.Orgs), "teams": setStrings(g.Teams)}
+	}
+	if c := m.Clients; c != nil {
+		b["clients"] = map[string]any{"registered": setStrings(c.Registered), "hosts": setStrings(c.Hosts)}
 	}
 	return b
 }
@@ -523,6 +560,13 @@ func (m *accessPolicyModel) fromView(org string, v accessPolicyView) error {
 	}
 	if g := v.Rules.GitHub; g != nil {
 		rules.GitHub = &policyGitHubModel{Orgs: stringSet(g.Orgs), Teams: stringSet(g.Teams)}
+	}
+	if c := v.Rules.Clients; c != nil {
+		registered := []string{}
+		for _, x := range c.Registered {
+			registered = append(registered, x.RegisteredClient)
+		}
+		rules.Clients = &policyClientsModel{Registered: stringSet(registered), Hosts: stringSet(c.Hosts)}
 	}
 	m.Organization = types.StringValue(org)
 	m.Slug = types.StringValue(v.Slug)
@@ -642,4 +686,25 @@ func (r *accessPolicyResource) Delete(ctx context.Context, req resource.DeleteRe
 
 func (r *accessPolicyResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	importEntity(ctx, req, resp)
+}
+
+// unknownStructure: whether an object, or a list or set of objects, isn't known yet: the models can't hold one.
+func unknownStructure(raw tftypes.Value) bool {
+	found := false
+	_ = tftypes.Walk(raw, func(_ *tftypes.AttributePath, v tftypes.Value) (bool, error) {
+		if v.IsKnown() {
+			return !found, nil
+		}
+		t := v.Type()
+		switch c := t.(type) {
+		case tftypes.List:
+			t = c.ElementType
+		case tftypes.Set:
+			t = c.ElementType
+		}
+		_, object := t.(tftypes.Object)
+		found = found || object
+		return false, nil
+	})
+	return found
 }

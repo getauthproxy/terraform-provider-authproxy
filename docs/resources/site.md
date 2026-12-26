@@ -84,6 +84,9 @@ output "admin_url" {
   = none: rules AuthProxy holds (after an import, say) are removed, and the plan warns when that removes restrict rules.
   Moving an api site's base path with new restrict rules writes the held rules plus the new ones before the backend; a
   rule under the old base path can only follow the backend (the plan warns about the gap).
+- `app` and `app_address` not set are left as they are in AuthProxy (the dashboard's choice stays). `app` only records
+  which app is behind the site; `app = "none"` forgets it. What the app needs is set by name: its guide in the dashboard
+  (or `authproxy sites get-app-integration`) says which `identity_assertion` and `app_address`.
 - Tool rules of an MCP site are on `authproxy_site_mcp_server` (`tool_rules`).
 - Not here: backend authentication and Code Mode, which AuthProxy checks against the site's attachments: they are
   `authproxy_site_backend_auth` and `authproxy_site_code_mode`. Read only here: `backend_auth_method`, `code_mode`;
@@ -101,6 +104,8 @@ output "admin_url" {
 ### Optional
 
 - `access_requests` (Boolean) People refused by the access policies may ask for access from the 403 page (default false; owners and admins).
+- `app` (String) The app behind the site, so that AuthProxy's checks and configuration lines fit it: `gitea`, `grafana`, `metabase`, `n8n`, `open_webui`, `superset`, `uptime_kuma`, a key AuthProxy added since, or `none`. It only records the app: give the site what the app's guide asks for with `identity_assertion` and `app_address`. Web sites on your own backend. Not set: left as it is in AuthProxy.
+- `app_address` (String) Which address the app thinks it has: `backend` (its own; right for most apps, and what a new site gets) or `site` (this site's: for an app configured with that address). Not with `tunnel` (use the connector's `--host-header`) or `template`. Not set: left as it is in AuthProxy.
 - `attribute_max_age` (Number) How long identity-provider attributes (groups, claims) are trusted before a new sign-in, in seconds (900-604800); not set: AuthProxy's default, 8 hours.
 - `backend_url` (String) The backend AuthProxy forwards to, reachable from the internet (a local or private address is refused: use `tunnel`). Required unless `template` or `tunnel` is set.
 - `cimd_allowed_hosts` (Set of String) Hosts a Client ID Metadata Document may come from (1-20): exact host names such as `claude.ai`, or `@verified` (AuthProxy's verified clients); not set: any host.

@@ -213,7 +213,7 @@ func TestEveryReadableResourceHasADataSource(t *testing.T) {
 	must(t, json.Unmarshal(snapshotRaw(t), &x))
 	want := map[string]bool{"organization": true, "workload_identity_presets": true}
 	for _, r := range x.Resources {
-		if r.Read != "" {
+		if r.Read != "" && notYet[r.Type] == "" {
 			want[r.Type] = true
 		}
 	}

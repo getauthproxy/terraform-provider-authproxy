@@ -36,6 +36,12 @@ type fakeAPI struct {
 	rotations        int
 	// idJagOff: the dashboard's ID_JAG switch is off (turning ID-JAG on answers 409 id_jag_disabled).
 	idJagOff bool
+	// toolGuardOff: TOOL_GUARD is off (turning the change guard on answers 503).
+	toolGuardOff bool
+	// signInPageDown: the site's app doesn't answer the sign-in page. domainChecks: checks until a custom domain is active
+	// (0: the first one; negative: never).
+	signInPageDown bool
+	domainChecks   int
 	// member: the caller is a member (lib/permissions.ts: sites:create and sites:edit, not sites:delete nor the
 	// owner/admin site switches).
 	member bool
@@ -363,7 +369,7 @@ func (f *fakeAPI) identityProviders(w http.ResponseWriter, r *http.Request, part
 // policyRulesView turns request rules into the API's view shapes (objects for providers and service accounts).
 func policyRulesView(in map[string]any, current map[string]any) map[string]any {
 	out := map[string]any{"emails": []any{}, "domains": []any{}, "requireIdentityProviders": []any{}, "serviceAccounts": []any{},
-		"ipRanges": nil, "countries": nil, "groups": nil, "claim": nil, "github": nil}
+		"ipRanges": nil, "countries": nil, "groups": nil, "claim": nil, "github": nil, "clients": nil}
 	for k, v := range current {
 		out[k] = v
 	}
@@ -406,6 +412,17 @@ func policyRulesView(in map[string]any, current map[string]any) map[string]any {
 				}
 			}
 			out[k] = m
+		case "clients":
+			if v == nil {
+				out[k] = nil
+				continue
+			}
+			m := v.(map[string]any)
+			registered := []any{}
+			for _, x := range asList(m["registered"]) {
+				registered = append(registered, map[string]any{"registeredClient": x, "name": x})
+			}
+			out[k] = map[string]any{"registered": registered, "hosts": append([]any{}, asList(m["hosts"])...)}
 		default:
 			out[k] = v
 		}

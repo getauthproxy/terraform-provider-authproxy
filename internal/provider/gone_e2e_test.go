@@ -79,6 +79,23 @@ resource "authproxy_site_backend_auth" "x" {
   site   = authproxy_site.x.slug
   method = "none"
 }
+resource "authproxy_site_mcp_guardrails" "x" {
+  site       = authproxy_site.x.slug
+  mcp_server = authproxy_site_mcp_server.x.mcp_server
+  guardrails = [{ name = "Cards", tools = ["*"], refuse = ["card"] }]
+}
+resource "authproxy_site_event_webhooks" "x" {
+  site  = authproxy_site.x.slug
+  hosts = ["hooks.example.com"]
+}
+resource "authproxy_site_branding" "x" {
+  site = authproxy_site.x.slug
+  name = "Bakery"
+}
+resource "authproxy_site_custom_domain" "x" {
+  site     = authproxy_site.x.slug
+  hostname = "gone.example.com"
+}
 resource "authproxy_site_code_mode" "x" {
   site       = authproxy_site.x.slug
   code_mode  = "off"
@@ -97,7 +114,7 @@ resource "authproxy_site_code_mode" "x" {
 	h.mustCall(http.MethodPost, h.path("sites/tf-gone/service-accounts/detach"), map[string]any{"serviceAccount": "tf-gone"})
 	again("two detached", "2")
 	h.mustCall(http.MethodDelete, h.path("sites/tf-gone?confirm=Gone"), nil)
-	again("the site deleted, and all its parts with it", "10")
+	again("the site deleted, and all its parts with it", "14")
 	h.deleteOutside("service-accounts", "tf-gone")
-	again("the service account too", "11")
+	again("the service account too", "15")
 }

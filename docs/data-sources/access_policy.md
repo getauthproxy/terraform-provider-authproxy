@@ -61,6 +61,7 @@ output "engineering_allows_everyone" {
 Read-Only:
 
 - `claim` (Attributes) A claim of one OIDC provider (or `hd` of the built-in `google`) equals, or contains, any of `values`. String values only in this version. (see [below for nested schema](#nestedatt--rules--claim))
+- `clients` (Attributes) The app a request comes from: any of these registered clients or websites. For `mcp` and `api` sites (a browser on a `web` site is no app, so an allow with it admits nobody there), and not together with `service_accounts`. A deny that names a website also refuses every app AuthProxy can't identify. (see [below for nested schema](#nestedatt--rules--clients))
 - `countries` (Attributes) Countries (ISO 3166-1 alpha-2, uppercase), from IP geolocation: a signal, not a boundary. Give `in` (only from) or `not_in` (not from), not both. (see [below for nested schema](#nestedatt--rules--countries))
 - `domains` (Set of String) Email domains (lowercase), or `*`.
 - `emails` (Set of String) Emails (lowercase). In an allow, empty emails and domains admit nobody; `*` alone admits every signed-in user.
@@ -78,6 +79,15 @@ Read-Only:
 - `identity_provider` (String) The identity provider (by slug) whose claim is read: an organization OIDC provider, or `google` for `hd`.
 - `path` (List of String) The claim's path, one segment per nested object (1-4), e.g. `["realm_access", "roles"]`.
 - `values` (List of String) Accepted values (1-100, no duplicates): the claim equals one, or is a list that contains one.
+
+
+<a id="nestedatt--rules--clients"></a>
+### Nested Schema for `rules.clients`
+
+Read-Only:
+
+- `hosts` (Set of String) Websites that receive the sign-in, as exact lowercase host names (`claude.ai`).
+- `registered` (Set of String) Registered clients of the organization (by slug), confidential ones only: they prove themselves with their secret.
 
 
 <a id="nestedatt--rules--countries"></a>

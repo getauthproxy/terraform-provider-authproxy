@@ -20,6 +20,8 @@ type fakeAttachedServer struct {
 	filter          any // nil or {"mode","tools"}
 	scope           any // nil or a string
 	toolRules       any // nil or the view's list
+	guard           string
+	events          bool
 }
 
 type fakeSite struct {
@@ -33,6 +35,7 @@ type fakeSite struct {
 	limits         map[string]string // scope → policy
 	tools          []string          // tool rules, in attach order
 	toolPolicy     map[string]string
+	parts          *fakeParts // fake_site_parts_test.go
 }
 
 var fakeNamespaceRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
@@ -51,7 +54,7 @@ func (s *fakeSite) view(servers map[string]*fakeMCPServer, old bool) map[string]
 		on := a.enabled && (servers[a.slug] == nil || servers[a.slug].enabled)
 		attached = append(attached, map[string]any{"slug": a.slug, "name": a.slug, "namespace": a.namespace, "enabled": on,
 			"identityHeaders": false, "signedJwt": false, "toolRules": a.toolRules, "toolRulesRevision": fakeRevision(a.toolRules), "attachmentEnabled": a.enabled,
-			"toolFilterOverride": a.filter, "requiredScopeOverride": a.scope})
+			"toolFilterOverride": a.filter, "requiredScopeOverride": a.scope, "toolGuard": a.guard, "events": a.events})
 		if old {
 			m := attached[len(attached)-1].(map[string]any)
 			delete(m, "attachmentEnabled")
@@ -214,7 +217,7 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		}
 		return true
 	}
-	if f.siteSetting(s, action, body, reply, refuse) {
+	if f.sitePart(s, r, action, body, reply, refuse) || f.siteSetting(s, action, body, reply, refuse) {
 		return
 	}
 	switch action {
@@ -303,6 +306,19 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 			return
 		}
 		rules := asList(body["toolRules"])
+		// tool-rules.ts: a change that removes or narrows a confirm rule names the site (the fake: any that isn't kept whole).
+		for _, old := range asList(current.toolRules) {
+			o := old.(map[string]any)
+			kept := o["confirm"] == nil
+			for _, x := range rules {
+				n := x.(map[string]any)
+				kept = kept || (n["confirm"] != nil && fmt.Sprint(n["tools"]) == fmt.Sprint(o["tools"]))
+			}
+			if !kept && body["confirm"] != s.slug {
+				refuse(400, "confirmation_mismatch", "This change removes or narrows a rule that makes a person confirm tool calls.")
+				return
+			}
+		}
 		if len(rules) == 0 {
 			current.toolRules = nil
 		} else {
@@ -327,8 +343,12 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 					}
 					policies = append(policies, map[string]any{"slug": p, "name": p})
 				}
-				views = append(views, map[string]any{"kinds": list("kinds", []any{"tool"}), "tools": list("tools", []any{}),
-					"except": list("except", []any{}), "uris": list("uris", []any{}), "policies": policies})
+				view := map[string]any{"kinds": list("kinds", []any{"tool"}), "tools": list("tools", []any{}),
+					"except": list("except", []any{}), "uris": list("uris", []any{}), "policies": policies}
+				if r["confirm"] != nil {
+					view["confirm"] = r["confirm"] // absent otherwise, as the dashboard
+				}
+				views = append(views, view)
 			}
 			current.toolRules = views
 		}
@@ -342,6 +362,24 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 			}
 		}
 		reply(200, map[string]any{"success": true, "site": s.view(f.servers, f.oldSiteViews), "warnings": warnings})
+		return
+	case "mcp-servers/tool-guard", "mcp-servers/events":
+		for _, a := range s.servers {
+			if a.slug != str("mcpServer") {
+				continue
+			}
+			if action == "mcp-servers/events" {
+				a.events = body["events"] == true
+			} else if f.toolGuardOff && str("mode") != "off" {
+				refuse(503, "tool_guard_disabled", "The tool change guard isn't available on this deployment yet. off is always accepted.")
+				return
+			} else {
+				a.guard = str("mode")
+			}
+			done()
+			return
+		}
+		refuse(404, "not_found", fmt.Sprintf("MCP server %q is not attached to this site", str("mcpServer")))
 		return
 	case "mcp-servers/attach":
 		slug := str("mcpServer")
@@ -377,7 +415,7 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 			for i := 2; taken[ns]; i++ {
 				ns = fmt.Sprintf("%s-%d", slug, i)
 			}
-			current = &fakeAttachedServer{slug: slug, namespace: ns, enabled: true}
+			current = &fakeAttachedServer{slug: slug, namespace: ns, enabled: true, guard: "off"}
 			s.servers = append(s.servers, current)
 		}
 		if ns, ok := body["namespace"].(string); ok {
@@ -419,6 +457,9 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 			if a.slug != slug {
 				kept = append(kept, a)
 			}
+		}
+		if s.parts != nil {
+			delete(s.parts.guardrails, slug) // stored with the attachment
 		}
 		s.servers = kept
 	case "rate-limit-policies/attach", "rate-limit-policies/tools/attach":
@@ -488,7 +529,7 @@ func newFakeSettings() map[string]any {
 		"sessionRefresh": true, "sessionMaxLifetime": 604800.0, "attributeMaxAge": nil, "cimdEnabled": true, "dcrEnabled": true,
 		"cimdAllowedHosts": nil, "codeMode": "off", "mcpApps": false, "idJag": false, "accessRequests": false,
 		"backendAuthMethod": "shared_secret", "backendAuthConfig": nil, "identityAssertionMethod": "none", "identityAssertionConfig": nil,
-		"pathRules": []any{}, "publicRequestsPerMinute": 120.0}
+		"pathRules": []any{}, "publicRequestsPerMinute": 120.0, "appAddress": "backend"}
 }
 
 func fakeTunnelView(active bool, hint string) map[string]any {
@@ -659,6 +700,23 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 			}
 			set["publicRequestsPerMinute"] = v
 		}
+	case "app":
+		// app-integrations.ts applySiteApp: a web site on its own backend; null forgets the app (the view leaves it out).
+		if body["app"] == nil {
+			delete(set, "app")
+			break
+		}
+		if s.siteType != "web" || set["template"] != nil {
+			refuse(422, "app_not_applicable", "This app is a web app: it needs a web site on your own backend.")
+			return true
+		}
+		set["app"] = body["app"]
+	case "app-address":
+		if u, _ := set["backendUrl"].(string); u == fakeTunnelSentinel || set["template"] != nil {
+			refuse(422, "app_address_not_applicable", "This choice has no effect on this site.")
+			return true
+		}
+		set["appAddress"] = body["appAddress"]
 	case "access-requests":
 		if f.member {
 			refuse(403, "forbidden", "Only owners and admins can change this")

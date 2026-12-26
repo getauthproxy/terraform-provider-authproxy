@@ -10,6 +10,8 @@
         "sites_update_type",
         "sites_update_backend",
         "sites_update_tunnel",
+        "sites_update_app",
+        "sites_update_app_address",
         "sites_update_session",
         "sites_update_client_registration",
         "sites_update_code_mode",
@@ -17,9 +19,15 @@
         "sites_update_id_jag",
         "sites_update_path_rules",
         "sites_update_mcp_tool_rules",
+        "sites_update_mcp_tool_guard",
+        "sites_update_mcp_events",
+        "sites_update_mcp_guardrails",
+        "sites_update_event_webhooks",
         "sites_update_access_requests",
         "sites_update_backend_auth",
         "sites_update_identity_assertion",
+        "sites_update_branding",
+        "sites_update_sign_in_page",
         "sites_set_enabled"
       ],
       "delete": "sites_delete",
@@ -128,6 +136,40 @@
         "slug",
         "clientType"
       ]
+    },
+    {
+      "type": "export_destination",
+      "key": "destination",
+      "create": "export_destinations_create",
+      "read": "export_destinations_get",
+      "readProperty": "exportDestination",
+      "update": [
+        "export_destinations_update"
+      ],
+      "delete": "export_destinations_delete",
+      "deleteConfirm": "key",
+      "list": "export_destinations_list",
+      "immutable": [
+        "slug",
+        "type"
+      ]
+    },
+    {
+      "type": "connection_provider",
+      "key": "provider",
+      "create": "connection_providers_create",
+      "read": "connection_providers_get",
+      "readProperty": "connectionProvider",
+      "update": [
+        "connection_providers_update"
+      ],
+      "delete": "connection_providers_delete",
+      "deleteConfirm": "key",
+      "list": "connection_providers_list",
+      "immutable": [
+        "slug",
+        "template"
+      ]
     }
   ],
   "attachments": [
@@ -196,6 +238,33 @@
         "registeredClient"
       ],
       "siteField": "registeredClients"
+    }
+  ],
+  "children": [
+    {
+      "type": "service_account_workload_identity",
+      "parent": "service_account",
+      "create": "service_accounts_add_federated_identity",
+      "field": "federatedCredentials",
+      "update": [
+        "service_accounts_toggle_federated_identity"
+      ],
+      "delete": "service_accounts_revoke_federated_identity",
+      "key": [
+        "id"
+      ]
+    },
+    {
+      "type": "site_custom_domain",
+      "parent": "site",
+      "create": "sites_custom_domain_add",
+      "read": "sites_custom_domain_get",
+      "field": "customDomain",
+      "update": [
+        "sites_custom_domain_set_primary"
+      ],
+      "delete": "sites_custom_domain_remove",
+      "key": []
     }
   ]
 }
