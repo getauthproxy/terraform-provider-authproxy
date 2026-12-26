@@ -24,6 +24,12 @@ description: |-
   behind an attachment that serves: a new attachment with rules is attached disabled, given its rules, then enabled; on
   update the rules go first (after the attach when it disables the server), and refused rules change nothing else. A
   rule field this provider doesn't know (a newer AuthProxy) is an error, never dropped.
+- `confirm = "caller"` on a rule: the signed-in person confirms each call in a browser. It protects people from their
+  agent, not the server from the person. A plan that removes or changes such a rule warns.
+- `tool_guard` and `events` not set are left as they are in AuthProxy. With `hold`, a person approves the server's tool
+  changes in the dashboard; Terraform never does. AuthProxy turns `watch` off by itself when the server switches to each
+  user's own credential: remove `tool_guard` (or set `off`) in the same change.
+- A new attachment gets its rules, guard and events before it is enabled; if one is refused, it is detached again.
 
 {{ .SchemaMarkdown | trimspace }}
 

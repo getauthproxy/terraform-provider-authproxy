@@ -17,7 +17,12 @@ import (
 )
 
 // notYet: x-resources types the provider doesn't implement yet (ADR-067 §16). Remove an entry with the PR that adds it.
-var notYet = map[string]string{}
+var notYet = map[string]string{
+	"export_destination":                "the next pull requests",
+	"connection_provider":               "the next pull requests",
+	"service_account_workload_identity": "the next pull requests",
+	"site_custom_domain":                "the next pull requests",
+}
 
 // siteWrites: what authproxy_site does with each of the site's x-resources updates: the URL segment it writes, or why
 // not (yet). A new sites_update_* in the registry fails TestSiteWritesCoverTheRegistry until it is placed here.
@@ -35,6 +40,14 @@ var siteWrites = map[string]string{
 	"sites_update_backend_auth":        "elsewhere: authproxy_site_backend_auth writes backend-auth (it can depend on an identity provider attachment)",
 	"sites_update_code_mode":           "elsewhere: authproxy_site_code_mode writes code-mode (it depends on an MCP server attachment)",
 	"sites_update_path_rules":          "path-rules",
+	"sites_update_app":                 "app",
+	"sites_update_app_address":         "app-address",
+	"sites_update_mcp_tool_guard":      "elsewhere: authproxy_site_mcp_server writes mcp-servers/tool-guard (keyed by the attachment)",
+	"sites_update_mcp_events":          "elsewhere: authproxy_site_mcp_server writes mcp-servers/events (keyed by the attachment)",
+	"sites_update_mcp_guardrails":      "later",
+	"sites_update_event_webhooks":      "later",
+	"sites_update_branding":            "later",
+	"sites_update_sign_in_page":        "later",
 	"sites_update_mcp_tool_rules":      "elsewhere: authproxy_site_mcp_server writes mcp-servers/tool-rules (keyed by the attachment)",
 }
 
@@ -58,6 +71,10 @@ type xResources struct {
 		SiteField string   `json:"siteField"`
 		Position  string   `json:"position"`
 	} `json:"attachments"`
+	// Children: what belongs to one resource without being an attached entity.
+	Children []struct {
+		Type string `json:"type"`
+	} `json:"children"`
 }
 
 func (x xResources) types() []string {
@@ -67,6 +84,9 @@ func (x xResources) types() []string {
 	}
 	for _, a := range x.Attachments {
 		out = append(out, a.Type)
+	}
+	for _, c := range x.Children {
+		out = append(out, c.Type)
 	}
 	sort.Strings(out)
 	return out

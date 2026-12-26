@@ -35,6 +35,8 @@ func everythingChanged() (siteModel, siteModel) {
 	plan.IdentityAssertion = types.ObjectValueMust(identityAssertionAttrTypes, map[string]attr.Value{
 		"method": types.StringValue("signed_jwt"), "header_name": types.StringNull(), "audience": types.StringValue("api://b"),
 		"ttl_seconds": types.Int64Value(60), "algorithm": types.StringNull()})
+	plan.App = types.StringValue("grafana")
+	plan.AppAddress = types.StringValue("site")
 	plan.AccessRequests = types.BoolValue(true)
 	plan.IDJag = types.BoolValue(true)
 	plan.McpApps = types.BoolValue(true)
@@ -57,7 +59,7 @@ func TestSiteWritesAreOrderedAndOnlyWhatChanged(t *testing.T) {
 	}
 	plan, cur := everythingChanged()
 	// Turned off: first (the site stops serving before anything changes); turned on: last.
-	want := []string{"enabled", "type", "tunnel", "path-rules", "session", "client-registration", "identity-assertion", "access-requests", "id-jag", "mcp-apps"}
+	want := []string{"enabled", "type", "tunnel", "app", "app-address", "path-rules", "session", "client-registration", "identity-assertion", "access-requests", "id-jag", "mcp-apps"}
 	if got := segments(r.writes(plan, cur)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("order:\n got %v\nwant %v", got, want)
 	}

@@ -16,6 +16,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/identityschema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/boolplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
@@ -121,6 +122,8 @@ type attachmentState struct {
 	requiredScope *string
 	toolRules     []toolRuleView
 	rulesRevision string // sent back with a write of the tool rules
+	toolGuard     string
+	events        bool
 }
 
 type toolFilterView struct {
@@ -145,6 +148,8 @@ type siteAttachmentsView struct {
 		RequiredScopeOverride *string         `json:"requiredScopeOverride"`
 		ToolRules             []toolRuleView  `json:"toolRules"`
 		ToolRulesRevision     string          `json:"toolRulesRevision"`
+		ToolGuard             string          `json:"toolGuard"`
+		Events                bool            `json:"events"`
 	} `json:"mcpServers"`
 	RegisteredClients []siteRef `json:"registeredClients"`
 	RateLimits        struct {
@@ -192,7 +197,8 @@ func (k attachmentKind) find(v siteAttachmentsView, key string) attachmentState 
 				}
 				return attachmentState{found: true, namespace: e.Namespace,
 					enabled: *e.AttachmentEnabled, filter: e.ToolFilterOverride, requiredScope: e.RequiredScopeOverride,
-					toolRules: e.ToolRules, rulesRevision: e.ToolRulesRevision}
+					toolRules: e.ToolRules, rulesRevision: e.ToolRulesRevision,
+					toolGuard: e.ToolGuard, events: e.Events}
 			}
 		}
 	case "site_rate_limit_policy":
@@ -253,6 +259,17 @@ func (r *siteAttachmentResource) Schema(_ context.Context, _ resource.SchemaRequ
 					MarkdownDescription: "Bare tool names (without the namespace; an OpenAPI API's are its operationIds), 500 at most."},
 			}}
 		attrs["tool_rules"] = toolRulesSchema()
+		attrs["tool_guard"] = schema.StringAttribute{Optional: true, Computed: true,
+			PlanModifiers: []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
+			Validators:    []validator.String{oneOf("off", "watch", "hold")},
+			MarkdownDescription: "The tool change guard: `off`, `watch` (record what the server changes in its tools, and serve it) or " +
+				"`hold` (serve only approved definitions; a person approves changes in the dashboard). For MCP servers that aren't " +
+				"called with each user's own credential. Not set: left as it is in AuthProxy (`off` on a new attachment)."}
+		attrs["events"] = schema.BoolAttribute{Optional: true, Computed: true,
+			PlanModifiers: []planmodifier.Bool{boolplanmodifier.UseStateForUnknown()},
+			MarkdownDescription: "Whether callers may subscribe to this server's events. Unless the server is called with each user's " +
+				"own credential, everyone who may use it here gets every event its credential can see: narrow it with a tool rule " +
+				"of kind `event`. Not set: left as it is in AuthProxy (`false` on a new attachment)."}
 		attrs["required_scope_override"] = schema.StringAttribute{Optional: true, Validators: []validator.String{trimmedText(0, 128)},
 			MarkdownDescription: "The OAuth scope this site requires for the server's tools, in place of the server's; `\"\"` = none " +
 				"on this site. Not set: the server's own applies."}
@@ -304,6 +321,12 @@ func (r *siteAttachmentResource) ModifyPlan(ctx context.Context, req resource.Mo
 				resp.Diagnostics.AddAttributeWarning(path.Root("tool_rules"), "Tool rules will be removed",
 					fmt.Sprintf("This plan removes %d of the tool rules AuthProxy holds for this server on this site: the tools "+
 						"they covered lose that restriction. tool_rules not set means none; add them to the configuration to keep them.", len(gone)))
+			}
+			if gone := removedRules(toolRulesBody(held), toolRulesBody(planned), func(r toolRule) bool { return r.Confirm != "" },
+				func(toolRule) string { return "" }); len(gone) > 0 {
+				resp.Diagnostics.AddAttributeWarning(path.Root("tool_rules"), "People may no longer be asked to confirm tool calls",
+					fmt.Sprintf("This plan removes or changes %d rule(s) with confirm = \"caller\": tools they covered and no other such "+
+						"rule covers will run without anybody confirming the call.", len(gone)))
 			}
 		}
 	}
@@ -365,6 +388,8 @@ type attachmentValues struct {
 	filter         types.Object
 	requiredScope  types.String
 	toolRules      types.List
+	toolGuard      types.String
+	events         types.Bool
 }
 
 type getter interface {
@@ -390,6 +415,8 @@ func (r *siteAttachmentResource) values(ctx context.Context, src getter) (attach
 		diags.Append(src.GetAttribute(ctx, path.Root("tool_filter_override"), &v.filter)...)
 		diags.Append(src.GetAttribute(ctx, path.Root("required_scope_override"), &v.requiredScope)...)
 		diags.Append(src.GetAttribute(ctx, path.Root("tool_rules"), &v.toolRules)...)
+		diags.Append(src.GetAttribute(ctx, path.Root("tool_guard"), &v.toolGuard)...)
+		diags.Append(src.GetAttribute(ctx, path.Root("events"), &v.events)...)
 	}
 	return v, diags
 }
@@ -435,6 +462,8 @@ func (r *siteAttachmentResource) setFromSite(ctx context.Context, st *tfsdk.Stat
 		var prior types.List
 		diags.Append(st.GetAttribute(ctx, path.Root("tool_rules"), &prior)...)
 		diags.Append(st.SetAttribute(ctx, path.Root("tool_rules"), toolRulesValue(s.toolRules, prior))...)
+		diags.Append(st.SetAttribute(ctx, path.Root("tool_guard"), s.toolGuard)...)
+		diags.Append(st.SetAttribute(ctx, path.Root("events"), s.events)...)
 	}
 	return diags
 }
@@ -486,12 +515,12 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 		r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
 		return
 	}
-	// Tool rules (their own write, keyed by the attachment) never lag behind an attachment that serves (#12 review R1):
-	// on create the server is attached disabled, given its rules, then enabled; on update the rules go before an attach
+	// Tool rules, the change guard and events (their own writes, keyed by the attachment) never lag behind an attachment that serves (#12 review R1):
+	// on create the server is attached disabled, given them, then enabled; on update they go before an attach
 	// that enables or widens it, and after one that disables it.
 	want := canonicalToolRules(toolRulesBody(v.toolRules))
 	if what == "create" {
-		if want == canonicalToolRules(nil) {
+		if want == canonicalToolRules(nil) && len(r.settingWrites(v, attachmentState{toolGuard: "off"})) == 0 {
 			r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
 			return
 		}
@@ -501,7 +530,14 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 		if !ok {
 			return
 		}
-		res, err := r.writeToolRules(ctx, v, made.rulesRevision)
+		var res toolRulesAnswer
+		var err error
+		if want != canonicalToolRules(nil) {
+			res, err = r.writeToolRules(ctx, v, made)
+		}
+		if err == nil {
+			err = r.writeSettings(ctx, v, made, &res.Site)
+		}
 		if err == nil && v.enabled.ValueBool() {
 			var out siteEnvelope
 			if err = r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "attach"), nil, r.body(v), &out); err == nil {
@@ -512,18 +548,19 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 			// Not kept half-done: a tainted attachment would be detached and attached again, refused again, every apply.
 			detErr := r.data.client.Do(ctx, http.MethodPost, r.action(v.org, v.site, "detach"), nil, map[string]any{r.kind.keyInput: v.key}, nil)
 			if detErr != nil && !client.IsNotFound(detErr) {
-				addError(diags, "Attached the MCP server (disabled), but its tool rules or its enabling were refused; detaching it "+
+				addError(diags, "Attached the MCP server (disabled), but its settings or its enabling were refused; detaching it "+
 					"failed too: detach "+v.key+" from "+v.org+"/"+v.site+" in the dashboard, or import it", err)
 				return
 			}
-			addError(diags, "Could not set the tool rules (the MCP server was attached disabled, then detached)", err)
+			addError(diags, "Could not set the attachment's settings (the MCP server was attached disabled, then detached)", err)
 			return
 		}
 		res.warn(diags)
 		r.setState(ctx, plan, st, diags, v, r.kind.find(res.Site, v.key))
 		return
 	}
-	if canonicalToolRules(toolRulesFromView(held.toolRules)) == want {
+	sameRules := canonicalToolRules(toolRulesFromView(held.toolRules)) == want
+	if sameRules && len(r.settingWrites(v, held)) == 0 {
 		r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
 		return
 	}
@@ -533,9 +570,19 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 		if !ok {
 			return
 		}
-		res, err := r.writeToolRules(ctx, v, held.rulesRevision)
+		var res toolRulesAnswer
+		var err error
+		if !sameRules {
+			res, err = r.writeToolRules(ctx, v, held)
+		}
+		if err == nil {
+			err = r.writeSettings(ctx, v, held, &res.Site)
+		}
 		if err != nil {
-			addError(diags, "Could not update the tool rules (the MCP server is attached disabled)", partlyWritten{err})
+			addError(diags, "Could not update the attachment's settings (the MCP server is attached disabled)", partlyWritten{err})
+			if site, readErr := r.readSite(ctx, v.org, v.site); readErr == nil {
+				found = r.kind.find(site, v.key)
+			}
 			st.Raw = plan.Raw.Copy()
 			diags.Append(st.SetAttribute(ctx, path.Root("id"), v.org+"/"+v.site+"/"+v.key)...)
 			diags.Append(st.SetAttribute(ctx, path.Root("tool_rules"), types.ListNull(toolRuleObjectType))...)
@@ -547,12 +594,25 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 		return
 	}
 	// The rules first: refused, nothing else is sent and the attachment stays as it was (the prior state).
-	res, err := r.writeToolRules(ctx, v, held.rulesRevision)
-	if err != nil {
-		addError(diags, "Could not update the tool rules (nothing else was changed)", err)
+	if !sameRules {
+		res, err := r.writeToolRules(ctx, v, held)
+		if err != nil {
+			addError(diags, "Could not update the tool rules (nothing else was changed)", err)
+			return
+		}
+		res.warn(diags)
+	}
+	if err := r.writeSettings(ctx, v, held, nil); err != nil {
+		if !sameRules {
+			err = partlyWritten{err}
+		}
+		addError(diags, "Could not update the attachment's settings", err)
+		// What passed stays in the state (the prior one here), so the next plan shows the rest.
+		if site, readErr := r.readSite(ctx, v.org, v.site); readErr == nil {
+			diags.Append(r.setFromSite(ctx, st, r.kind.find(site, v.key))...)
+		}
 		return
 	}
-	res.warn(diags)
 	r.finishAttach(ctx, plan, st, diags, what, v, r.body(v))
 }
 
@@ -637,6 +697,8 @@ func (r *siteAttachmentResource) changed(ctx context.Context, st *tfsdk.State, p
 		{"tool_filter_override", state.filter, toolFilterValue(held.filter), plan.filter},
 		{"required_scope_override", state.requiredScope, types.StringPointerValue(held.requiredScope), plan.requiredScope},
 		{"tool_rules", state.toolRules, rules, plan.toolRules},
+		{"tool_guard", state.toolGuard, types.StringValue(held.toolGuard), plan.toolGuard},
+		{"events", state.events, types.BoolValue(held.events), plan.events},
 	})
 }
 
@@ -652,12 +714,44 @@ func toolFilterValue(f *toolFilterView) types.Object {
 	return types.ObjectValueMust(toolFilterAttrTypes, map[string]attr.Value{"mode": types.StringValue(f.Mode), "tools": stringList(tools)})
 }
 
-// writeToolRules: the attachment's whole rule list (null clears it), made on `revision` of it.
-func (r *siteAttachmentResource) writeToolRules(ctx context.Context, v attachmentValues, revision string) (toolRulesAnswer, error) {
+// settingWrites: the writes (path segment and body) that bring the change guard and events from what the site holds to the
+// plan; a value the configuration doesn't give is left alone.
+func (r *siteAttachmentResource) settingWrites(v attachmentValues, held attachmentState) []siteWrite {
+	var out []siteWrite
+	if known(v.toolGuard) && v.toolGuard.ValueString() != held.toolGuard {
+		out = append(out, siteWrite{http.MethodPatch, "tool-guard", map[string]any{"mcpServer": v.key, "mode": v.toolGuard.ValueString()}})
+	}
+	if known(v.events) && v.events.ValueBool() != held.events {
+		out = append(out, siteWrite{http.MethodPatch, "events", map[string]any{"mcpServer": v.key, "events": v.events.ValueBool()}})
+	}
+	return out
+}
+
+// writeSettings sends them; site (when not nil) gets the last answer.
+func (r *siteAttachmentResource) writeSettings(ctx context.Context, v attachmentValues, held attachmentState, site *siteAttachmentsView) error {
+	for _, w := range r.settingWrites(v, held) {
+		var out siteEnvelope
+		if err := r.data.client.Do(ctx, w.method, r.action(v.org, v.site, w.segment), nil, w.body, &out); err != nil {
+			return fmt.Errorf("%s: %w", w.segment, err)
+		}
+		if site != nil {
+			*site = out.Site
+		}
+	}
+	return nil
+}
+
+// writeToolRules: the attachment's whole rule list (null clears it), made on what the site held. AuthProxy asks for the site's
+// slug before it drops a confirmation: the plan warned about that (ModifyPlan).
+func (r *siteAttachmentResource) writeToolRules(ctx context.Context, v attachmentValues, held attachmentState) (toolRulesAnswer, error) {
 	var res toolRulesAnswer
 	body := map[string]any{"mcpServer": v.key, "toolRules": toolRulesBody(v.toolRules)}
-	if revision != "" {
-		body["revision"] = revision
+	if held.rulesRevision != "" {
+		body["revision"] = held.rulesRevision
+	}
+	if len(removedRules(toolRulesFromView(held.toolRules), toolRulesBody(v.toolRules), func(r toolRule) bool { return r.Confirm != "" },
+		func(toolRule) string { return "" })) > 0 {
+		body["confirm"] = v.site
 	}
 	err := r.data.client.Do(ctx, http.MethodPatch, r.action(v.org, v.site, "tool-rules"), nil, body, &res)
 	return res, err

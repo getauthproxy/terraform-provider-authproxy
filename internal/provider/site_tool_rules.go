@@ -25,6 +25,7 @@ var (
 		"except":   types.ListType{ElemType: types.StringType},
 		"uris":     types.ListType{ElemType: types.StringType},
 		"policies": types.SetType{ElemType: types.StringType},
+		"confirm":  types.StringType,
 	}
 	toolRuleObjectType = types.ObjectType{AttrTypes: toolRuleAttrTypes}
 )
@@ -40,15 +41,18 @@ func toolRulesSchema() schema.ListNestedAttribute {
 			"none. Test it with the dashboard's simulator.",
 		NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 			"kinds": schema.SetAttribute{ElementType: types.StringType, Optional: true,
-				Validators:          []validator.Set{eachString{rule: oneOf("tool", "prompt", "resource", "*"), min: 1, max: 4}},
-				MarkdownDescription: "What the rule covers: `tool`, `prompt`, `resource` or `*` (not set: `tool`)."},
+				Validators:          []validator.Set{eachString{rule: oneOf("tool", "prompt", "resource", "event", "*"), min: 1, max: 5}},
+				MarkdownDescription: "What the rule covers: `tool`, `prompt`, `resource`, `event` (its names go in `tools`) or `*` (not set: `tool`)."},
 			"tools": names("Tool names: exact, `prefix*` (one trailing *) or `*`; the upstream's bare names, case-sensitive.", 100,
 				trimmedText(1, 256)),
 			"except": names("Names taken out of `tools` (same patterns).", 100, trimmedText(1, 256)),
 			"uris":   names("Resource URI prefixes (`kinds` must include `resource`).", 100, trimmedText(1, 1024)),
-			"policies": schema.SetAttribute{ElementType: types.StringType, Required: true,
+			"confirm": schema.StringAttribute{Optional: true, Validators: []validator.String{oneOf("caller")},
+				MarkdownDescription: "`caller`: nothing runs until the signed-in person whose agent calls has confirmed that exact " +
+					"call in a browser. Tools only; a service account can't confirm, so its calls are refused."},
+			"policies": schema.SetAttribute{ElementType: types.StringType, Optional: true,
 				Validators:          []validator.Set{eachString{rule: slugValue(), min: 1, max: 32}},
-				MarkdownDescription: "Access policy slugs; within the rule, deny wins and the default is deny."},
+				MarkdownDescription: "Access policy slugs; within the rule, deny wins and the default is deny. Required, unless the rule has `confirm`."},
 		}},
 	}
 }
@@ -59,7 +63,8 @@ type toolRule struct {
 	Tools    []string `json:"tools,omitempty"`
 	Except   []string `json:"except,omitempty"`
 	URIs     []string `json:"uris,omitempty"`
-	Policies []string `json:"policies"`
+	Policies []string `json:"policies,omitempty"`
+	Confirm  string   `json:"confirm,omitempty"`
 }
 
 // toolRuleView: a rule as sites_get shows it (mcpServers[].toolRules).
@@ -72,6 +77,7 @@ type toolRuleView struct {
 	Policies []struct {
 		Slug string `json:"slug"`
 	} `json:"policies"`
+	Confirm string `json:"confirm"`
 }
 
 func (v *toolRuleView) UnmarshalJSON(raw []byte) error {
@@ -81,7 +87,7 @@ func (v *toolRuleView) UnmarshalJSON(raw []byte) error {
 		return err
 	}
 	*v = toolRuleView(p)
-	v.Unknown = unknownKeys(raw, "kinds", "tools", "except", "uris", "policies")
+	v.Unknown = unknownKeys(raw, "kinds", "tools", "except", "uris", "policies", "confirm")
 	return nil
 }
 
@@ -102,7 +108,7 @@ func toolRulesBody(l types.List) []toolRule {
 	out := []toolRule{}
 	for _, e := range l.Elements() {
 		a := e.(types.Object).Attributes()
-		r := toolRule{Policies: setStrings(a["policies"].(types.Set))}
+		r := toolRule{Policies: setStrings(a["policies"].(types.Set)), Confirm: a["confirm"].(types.String).ValueString()}
 		if s := a["kinds"].(types.Set); !s.IsNull() {
 			r.Kinds = setStrings(s)
 		}
@@ -120,7 +126,7 @@ func toolRulesBody(l types.List) []toolRule {
 func canonicalToolRules(rules []toolRule) string {
 	norm := []toolRule{}
 	for _, r := range rules {
-		c := toolRule{}
+		c := toolRule{Confirm: r.Confirm}
 		c.Kinds = append([]string(nil), r.Kinds...)
 		if len(c.Kinds) == 0 {
 			c.Kinds = []string{"tool"}
@@ -145,7 +151,7 @@ func canonicalToolRules(rules []toolRule) string {
 func toolRulesFromView(views []toolRuleView) []toolRule {
 	var out []toolRule
 	for _, v := range views {
-		r := toolRule{Kinds: v.Kinds, Tools: v.Tools, Except: v.Except, URIs: v.URIs}
+		r := toolRule{Kinds: v.Kinds, Tools: v.Tools, Except: v.Except, URIs: v.URIs, Confirm: v.Confirm}
 		for _, p := range v.Policies {
 			r.Policies = append(r.Policies, p.Slug)
 		}
@@ -171,9 +177,16 @@ func toolRulesValue(views []toolRuleView, prior types.List) types.List {
 			}
 			return stringList(v)
 		}
+		policies, confirm := types.SetNull(types.StringType), types.StringNull()
+		if len(r.Policies) > 0 {
+			policies = stringSet(r.Policies)
+		}
+		if r.Confirm != "" {
+			confirm = types.StringValue(r.Confirm)
+		}
 		elems = append(elems, types.ObjectValueMust(toolRuleAttrTypes, map[string]attr.Value{
 			"kinds": stringSet(r.Kinds), "tools": list(r.Tools), "except": list(r.Except), "uris": list(r.URIs),
-			"policies": stringSet(r.Policies),
+			"policies": policies, "confirm": confirm,
 		}))
 	}
 	return types.ListValueMust(toolRuleObjectType, elems)
@@ -207,25 +220,31 @@ func validateToolRules(l types.List, diags *diag.Diagnostics) {
 			kinds = map[string]bool{}
 			for _, k := range setStrings(s) {
 				if k == "*" {
-					kinds["tool"], kinds["prompt"], kinds["resource"] = true, true, true
+					kinds["tool"], kinds["prompt"], kinds["resource"], kinds["event"] = true, true, true, true
 				}
 				kinds[k] = true
 			}
 		}
 		set := func(k string) bool { return !a[k].IsNull() }
-		named := kinds["tool"] || kinds["prompt"]
+		named := kinds["tool"] || kinds["prompt"] || kinds["event"]
+		if !set("policies") && !set("confirm") {
+			bad("policies", "give the access policies that may use these tools, or confirm = \"caller\"")
+		}
+		if set("confirm") && (kinds["prompt"] || kinds["resource"] || kinds["event"]) {
+			bad("confirm", "only tool calls can be confirmed: make the rule's kinds tool only")
+		}
 		tools, _ := a["tools"].(types.List)
 		if set("except") && !set("tools") {
 			bad("except", "an except needs a tools list to take names out of")
 		}
 		if set("except") && !named {
-			bad("except", "except takes tool or prompt names out of a rule (kinds must include tool or prompt)")
+			bad("except", "except takes tool, prompt or event names out of a rule (kinds must include one of them)")
 		}
 		if set("uris") && !kinds["resource"] {
 			bad("uris", "URIs need kinds to include resource")
 		}
 		if named && !set("tools") {
-			bad("tools", "list the tool or prompt names this rule covers (exact, prefix*, or * for every one), or make kinds resource only")
+			bad("tools", "list the tool, prompt or event names this rule covers (exact, prefix*, or * for every one), or make kinds resource only")
 		}
 		if kinds["resource"] && !named && !set("uris") && !(known(tools) && slices.Contains(listStrings(tools), "*")) {
 			bad("uris", "list the resource URI prefixes this rule covers (or tools = [\"*\"] for every resource)")
@@ -234,7 +253,7 @@ func validateToolRules(l types.List, diags *diag.Diagnostics) {
 			for _, s := range setStrings(p) {
 				policies[s] = true
 			}
-		} else {
+		} else if p.IsUnknown() {
 			policiesKnown = false
 		}
 	}

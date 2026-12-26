@@ -38,6 +38,15 @@ resource "authproxy_access_policy" "no_contractors" {
   }
 }
 
+# Employees, but only from Claude on the web (for an MCP site).
+resource "authproxy_access_policy" "claude_only" {
+  name = "Employees with Claude"
+  rules = {
+    domains = ["example.com"]
+    clients = { hosts = ["claude.ai"] }
+  }
+}
+
 # Members of a GitHub team, signing in with the built-in GitHub provider.
 resource "authproxy_access_policy" "platform_team" {
   name = "Platform team"

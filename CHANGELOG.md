@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `authproxy_access_policy`: `rules.clients`, conditions on the app a request comes from (registered clients, websites).
+- `authproxy_site`: `app` (the app behind the site) and `app_address` (which address the app thinks it has).
+- `authproxy_site_mcp_server`: `confirm = "caller"` on a tool rule (a person confirms each call), rules of kind `event`,
+  `tool_guard` (off, watch, hold) and `events`.
+
 ### Changed
 
 - An update never undoes a change somebody made in AuthProxy after Terraform's last refresh: it stops with "it changed
