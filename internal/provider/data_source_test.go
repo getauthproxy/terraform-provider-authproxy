@@ -103,6 +103,7 @@ var notSecret = map[string]bool{
 	"identity_provider.token_exchange.retain_user_tokens": true, // a switch
 	"identity_provider.token_exchange.token_endpoint":     true, // a URL
 	"connection_provider.token_endpoint":                  true, // a URL
+	"service_account_tokens.tokens":                       true, // names and dates
 	"connection_provider.secret_configured":               true, // whether there is one
 }
 
@@ -189,7 +190,7 @@ func TestDataSourcesComputeAllButTheirKeys(t *testing.T) {
 		var all []dsAttr
 		walkDataSource("", dataSourceSchema(t, d).Attributes, &all)
 		for _, a := range all {
-			if keys[a.path] {
+			if keys[a.path] || typ+"."+a.path == "service_account_tokens.service_account" {
 				continue
 			}
 			if !a.attr.IsComputed() || a.attr.IsOptional() || a.attr.IsRequired() {
@@ -213,7 +214,7 @@ func TestEveryReadableResourceHasADataSource(t *testing.T) {
 		} `json:"resources"`
 	}
 	must(t, json.Unmarshal(snapshotRaw(t), &x))
-	want := map[string]bool{"organization": true, "workload_identity_presets": true}
+	want := map[string]bool{"organization": true, "workload_identity_presets": true, "service_account_tokens": true}
 	for _, r := range x.Resources {
 		if r.Read != "" && notYet[r.Type] == "" {
 			want[r.Type] = true

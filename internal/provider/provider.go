@@ -149,7 +149,7 @@ func (p *authproxyProvider) Resources(context.Context) []func() resource.Resourc
 }
 
 func (p *authproxyProvider) DataSources(context.Context) []func() datasource.DataSource {
-	return append([]func() datasource.DataSource{newOrganizationDataSource, newWorkloadPresetsDataSource}, entityDataSources()...)
+	return append([]func() datasource.DataSource{newOrganizationDataSource, newWorkloadPresetsDataSource, newServiceAccountTokensDataSource}, entityDataSources()...)
 }
 
 // addError turns a sign-in or API error into a diagnostic.
