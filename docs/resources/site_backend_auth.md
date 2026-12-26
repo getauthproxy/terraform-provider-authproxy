@@ -104,7 +104,7 @@ Import by id, `<organization>/<site>`:
 terraform import authproxy_site_backend_auth.admin acme/admin
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {

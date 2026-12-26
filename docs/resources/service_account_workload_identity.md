@@ -106,7 +106,7 @@ Import by id, `<organization>/<service account>/<identity id>`:
 terraform import authproxy_service_account_workload_identity.github acme/deploy/0b9f6f0e-3c55-4d1c-8a53-6a1f0e0f7a11
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {
