@@ -746,8 +746,8 @@ resource "authproxy_site_identity_provider" "login" {
 	h.noChanges(dir, "after the replacement")
 }
 
-// `-replace` of an attachment with create_before_destroy: a built-in identity provider is adopted by the new instance
-// and the old one's destroy doesn't detach it; any other attachment is refused as already attached, with the way out.
+// `-replace` of an attachment with create_before_destroy: an identity provider is refused in the plan (which can't tell
+// this harmless order from the other one), any other attachment as already attached, with the way out.
 func TestEndToEndReplacingAnAttachmentWithCreateBeforeDestroy(t *testing.T) {
 	h := newHarness(t)
 	site := h.newSite("web", "web") // google, github
@@ -775,13 +775,13 @@ resource "authproxy_site_access_policy" "staff" {
   }
 }
 `, site))
-	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false", "-replace=authproxy_site_identity_provider.google"); code != 0 {
+	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false", "-replace=authproxy_site_identity_provider.google"); code == 0 || !strings.Contains(flat(out), "detach and attach the same identity provider") {
 		t.Fatalf("replace (%d):\n%s", code, out)
 	}
 	if got := strings.Join(slugsOf(h.siteView(site), "identityProviders"), ","); !strings.Contains(got, "google") {
-		t.Fatalf("the replacement keeps google: %s", got)
+		t.Fatalf("google stays: %s", got)
 	}
-	h.noChanges(dir, "after the replacement")
+	h.noChanges(dir, "after the refusal")
 	code, out := h.tf(dir, "apply", "-auto-approve", "-input=false", "-replace=authproxy_site_access_policy.staff")
 	if code == 0 || !strings.Contains(flat(out), "Already attached") || !strings.Contains(flat(out), "without create_before_destroy") {
 		t.Fatalf("want Already attached with the way out (%d):\n%s", code, out)
