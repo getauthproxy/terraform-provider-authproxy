@@ -1,0 +1,38 @@
+---
+page_title: "A team's MCP gateway"
+subcategory: ""
+description: |-
+  A complete example: one MCP address for a team, with GitHub and a wiki behind it, sign-in, tool rules, limits and an audit trail.
+---
+
+# A team's MCP gateway
+
+One address for the team's agents. Behind it: GitHub, with each person's own account, and the team's wiki. People sign in;
+the deployment job uses its own short-lived token; the leads alone (and that job) change the wiki; every merge is confirmed
+by the person whose agent asks for it; and everything is recorded.
+
+{{ tffile "examples/guides/mcp-gateway/main.tf" }}
+
+## Apply it
+
+1. Give the two secrets as environment variables, so that they are in no file, and apply:
+
+   ```shell
+   export TF_VAR_wiki_token=… TF_VAR_siem_url=…
+   terraform apply
+   ```
+2. Register an OAuth app at GitHub with `github_redirect_uri` as its callback URL. Then apply again with its client id and
+   secret:
+
+   ```shell
+   export TF_VAR_github_client_id=… TF_VAR_github_client_secret=…
+   terraform apply
+   ```
+3. People add the `gateway` address to their agents, and sign in. The first time an agent uses a GitHub tool, AuthProxy asks
+   its person to connect their account.
+
+The ids of the GitHub organization and repository in the workload identity, the addresses and the email domain are
+placeholders: put your own.
+
+No secret of this configuration is in the state: the variables are `ephemeral` and go to write-only arguments. To send a new
+wiki token, change `token_wo_version`.

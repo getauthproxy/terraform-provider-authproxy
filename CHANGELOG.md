@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `authproxy_export_destination`: event export to a signed webhook or as OpenTelemetry logs; also as a data source.
 - `authproxy_connection_provider`: the OAuth client through which people connect their own accounts; also as a data source.
 - Data source `authproxy_service_account_tokens` (names and end dates, never a value) and the guide "Rotate a service token".
+- The guide "A team's MCP gateway": a complete configuration, applied by a test.
 
 ### Changed
 
