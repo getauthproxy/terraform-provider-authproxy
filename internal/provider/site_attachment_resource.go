@@ -535,7 +535,7 @@ func (r *siteAttachmentResource) attach(ctx context.Context, plan *tfsdk.Plan, s
 		}
 		res, err := r.writeToolRules(ctx, v, held.rulesRevision)
 		if err != nil {
-			addError(diags, "Could not update the tool rules (the MCP server is attached disabled)", err)
+			addError(diags, "Could not update the tool rules (the MCP server is attached disabled)", partlyWritten{err})
 			st.Raw = plan.Raw.Copy()
 			diags.Append(st.SetAttribute(ctx, path.Root("id"), v.org+"/"+v.site+"/"+v.key)...)
 			diags.Append(st.SetAttribute(ctx, path.Root("tool_rules"), types.ListNull(toolRuleObjectType))...)

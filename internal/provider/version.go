@@ -51,18 +51,31 @@ func knownVersion(ctx context.Context, p privateGetter) string {
 	return v
 }
 
-// expectVersion adds the version to an update's body.
-func expectVersion(ctx context.Context, p privateGetter, body map[string]any) {
-	if v := knownVersion(ctx, p); v != "" {
-		body["expectedUpdatedAt"] = v
+// expectVersion adds the version to an update's body. A state without one was written by an older provider and never
+// refreshed since (-refresh=false): what it would undo can't be told, so the update stops.
+func expectVersion(ctx context.Context, p privateGetter, body map[string]any) error {
+	v := knownVersion(ctx, p)
+	if v == "" {
+		return errNoVersion
 	}
+	body["expectedUpdatedAt"] = v
+	return nil
 }
+
+var errNoVersion = errors.New("this state was written by an older version of the provider and wasn't refreshed since, so " +
+	"Terraform can't tell whether somebody changed this meanwhile. Nothing was written: run it again without -refresh=false")
 
 var errChangedMeanwhile = errors.New("changed since Terraform last read it")
 
-const changedAdvice = "Nothing was written here. Run `terraform plan` again: it reads the current values and shows what this " +
-	"configuration would change back. To keep the other change, put it in the configuration first. (With -refresh=false, or a " +
-	"plan file saved earlier, make a new plan.)"
+const changedAdvice = "Run `terraform plan` again: it reads the current values and shows what this configuration would " +
+	"change back. To keep the other change, put it in the configuration first. If the new plan shows nothing of it, the " +
+	"change was one Terraform doesn't manage, such as a rotated secret: apply again. (With -refresh=false, or a plan file " +
+	"saved earlier, make a new plan.)"
+
+// partlyWritten marks a failure after an earlier write of the same update passed.
+type partlyWritten struct{ error }
+
+func (e partlyWritten) Unwrap() error { return e.error }
 
 // changedMeanwhile: the refusal when AuthProxy holds something else than the last refresh read; what names the attributes.
 func changedMeanwhile(what []string) error {
@@ -79,8 +92,17 @@ func isChanged(err error) bool {
 
 // changedDetail: the diagnostic's text for such a refusal.
 func changedDetail(err error) string {
+	var e *client.APIError
+	if errors.As(err, &e) && e.Retried {
+		return fmt.Sprintf("AuthProxy answered a first attempt of this write as unavailable, and refused the second as made on an "+
+			"older version (%s). Either the first attempt was applied after all, or somebody else changed this. %s", err, changedAdvice)
+	}
+	wrote := "Nothing was written here."
+	if errors.As(err, new(partlyWritten)) {
+		wrote = "Some settings of this resource were already written, and the state has them."
+	}
 	return fmt.Sprintf("Somebody changed this in AuthProxy (the dashboard, the CLI or another Terraform run) after Terraform "+
-		"last read it (%s). %s", err, changedAdvice)
+		"last read it (%s). %s %s", err, wrote, changedAdvice)
 }
 
 // sameVersion: an error when the entity's version isn't the last read's (for an update that takes none).
@@ -89,10 +111,14 @@ func sameVersion(ctx context.Context, p privateGetter, updatedAt *string) error 
 	if updatedAt != nil && *updatedAt != "" {
 		now = *updatedAt
 	}
-	if v := knownVersion(ctx, p); v != "" && v != now {
+	switch knownVersion(ctx, p) {
+	case "":
+		return errNoVersion
+	case now:
+		return nil
+	default:
 		return changedMeanwhile([]string{"its last change is of " + now})
 	}
-	return nil
 }
 
 // attributeValues: one attribute as the last refresh put it in state, as AuthProxy holds it now, and as planned.

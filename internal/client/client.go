@@ -50,6 +50,8 @@ type APIError struct {
 	Status  int
 	Code    string
 	Message string
+	// Retried: an earlier attempt of the same request was answered 429 or 503, and may have been applied all the same.
+	Retried bool
 }
 
 func (e *APIError) Error() string {
@@ -122,7 +124,7 @@ func (c *Client) Do(ctx context.Context, method, path string, query url.Values, 
 		}
 		if status < 200 || status > 299 {
 			record(method, path, query, payload, status, nil, nil)
-			e := &APIError{Status: status}
+			e := &APIError{Status: status, Retried: retries > 0}
 			var parsed struct {
 				Message string `json:"message"`
 				Code    string `json:"code"`

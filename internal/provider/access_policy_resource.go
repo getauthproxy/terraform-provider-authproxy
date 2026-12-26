@@ -606,7 +606,10 @@ func (r *accessPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
 	var out accessPolicyEnvelope
 	body := plan.updateBody()
-	expectVersion(ctx, req.Private, body)
+	if err := expectVersion(ctx, req.Private, body); err != nil {
+		addError(&resp.Diagnostics, "Could not update the access policy", err)
+		return
+	}
 	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the access policy", err)
 		return

@@ -361,7 +361,10 @@ func (r *registeredClientResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 	var out registeredClientEnvelope
-	expectVersion(ctx, req.Private, body)
+	if err := expectVersion(ctx, req.Private, body); err != nil {
+		addError(&resp.Diagnostics, "Could not update the registered client", err)
+		return
+	}
 	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the registered client", err)
 		return

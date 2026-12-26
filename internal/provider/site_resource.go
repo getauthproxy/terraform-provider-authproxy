@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -769,6 +770,7 @@ func writeIndex(ws []siteWrite, segment string) int {
 // apply runs the writes against the site and returns what AuthProxy then holds. On a refused write it returns, best
 // effort, what AuthProxy holds after the writes that passed (the view before them if that read fails too).
 func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, cur siteView) (siteView, error) {
+	written := 0
 	revision := cur.PathRulesRevision // of the rules the writes below were made on; each write of them answers with the next
 	run := func(w siteWrite) error {
 		var rules struct {
@@ -794,9 +796,13 @@ func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, c
 		if w.segment == "path-rules" {
 			revision = rules.Site.Revision
 		}
+		written++
 		return nil
 	}
 	failed := func(err error) (siteView, error) {
+		if written > 0 {
+			err = partlyWritten{err}
+		}
 		if v, getErr := r.get(ctx, org, cur.Slug); getErr == nil {
 			return v, err
 		}
@@ -816,6 +822,9 @@ func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, c
 			}
 			first = append(first, ws[b])
 		}
+		if tn := writeIndex(ws, "tunnel"); tn >= 0 && plan.SiteType.ValueString() == "web" {
+			first = append(first, ws[tn]) // a move to the tunnel drops a backend path too
+		}
 		if p := writeIndex(ws, "path-rules"); p >= 0 && plan.SiteType.ValueString() == "mcp" {
 			first = append(first, ws[p])
 		}
@@ -829,8 +838,11 @@ func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, c
 		if err != nil {
 			return cur, err
 		}
+		// `revision` stays the one our own writes left. A change somebody made since the first read isn't adopted either.
+		if err := siteChangedInType(org, next, current, *plan); err != nil {
+			return next, partlyWritten{err}
+		}
 		current.fromView(org, next)
-		revision = next.PathRulesRevision
 		ws = r.writes(*plan, current)
 	}
 	for _, w := range ws {
@@ -948,9 +960,32 @@ func siteChanged(org string, cur siteView, state, plan siteModel) error {
 	if !plan.PathRules.IsUnknown() && canonicalPathRules(pathRulesBody(rules)) == canonicalPathRules(pathRulesBody(plan.PathRules)) {
 		rules = plan.PathRules // the same rules in another spelling
 	}
-	return changedAttributes([]attributeValues{
+	return changedAttributes(siteValues(state, now, plan, rules))
+}
+
+// siteChangedInType: the same after the writes around a type change: what they changed is as planned, except the path rules
+// (their revision guards them) and what AuthProxy turns off with the type.
+func siteChangedInType(org string, next siteView, before, plan siteModel) error {
+	now := before
+	now.fromView(org, next)
+	for _, s := range []struct{ now, before *types.Bool }{{&now.McpApps, &before.McpApps}, {&now.IDJag, &before.IDJag}} {
+		if !s.now.ValueBool() {
+			*s.now = *s.before
+		}
+	}
+	values := siteValues(before, now, plan, now.PathRules)
+	return changedAttributes(slices.DeleteFunc(values, func(v attributeValues) bool { return v.name == "path_rules" }))
+}
+
+// siteValues: the settings compared; rules is what AuthProxy holds now, in the plan's or the state's spelling.
+func siteValues(state, now, plan siteModel, rules types.List) []attributeValues {
+	backendURL := now.BackendURL
+	if plan.BackendURL.IsUnknown() && now.Tunnel.Equal(plan.Tunnel) {
+		backendURL = state.BackendURL // it follows the tunnel, which already is as planned
+	}
+	return []attributeValues{
 		{"site_type", state.SiteType, now.SiteType, plan.SiteType},
-		{"backend_url", state.BackendURL, now.BackendURL, plan.BackendURL},
+		{"backend_url", state.BackendURL, backendURL, plan.BackendURL},
 		{"tunnel", state.Tunnel, now.Tunnel, plan.Tunnel},
 		{"enabled", state.Enabled, now.Enabled, plan.Enabled},
 		{"session_duration", state.SessionDuration, now.SessionDuration, plan.SessionDuration},
@@ -966,7 +1001,7 @@ func siteChanged(org string, cur siteView, state, plan siteModel) error {
 		{"identity_assertion", state.IdentityAssertion, now.IdentityAssertion, plan.IdentityAssertion},
 		{"path_rules", state.PathRules, rules, plan.PathRules},
 		{"public_requests_per_minute", state.PublicRequestsPerMinute, now.PublicRequestsPerMinute, plan.PublicRequestsPerMinute},
-	})
+	}
 }
 
 func (r *siteResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
