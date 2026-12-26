@@ -127,6 +127,7 @@ type siteView struct {
 	IdentityAssertionConfig map[string]any `json:"identityAssertionConfig"`
 	Template                *string        `json:"template"`
 	PathRules               []pathRuleView `json:"pathRules"`
+	PathRulesRevision       string         `json:"pathRulesRevision"`
 	PublicRequestsPerMinute *float64       `json:"publicRequestsPerMinute"`
 	Tunnel                  *struct {
 		Active       bool    `json:"active"`
@@ -768,14 +769,30 @@ func writeIndex(ws []siteWrite, segment string) int {
 // apply runs the writes against the site and returns what AuthProxy then holds. On a refused write it returns, best
 // effort, what AuthProxy holds after the writes that passed (the view before them if that read fails too).
 func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, cur siteView) (siteView, error) {
+	revision := cur.PathRulesRevision // of the rules the writes below were made on; each write of them answers with the next
 	run := func(w siteWrite) error {
-		if err := r.data.client.Do(ctx, w.method, r.path(org, cur.Slug, w.segment), nil, w.body, nil); err != nil {
+		var rules struct {
+			Site struct {
+				Revision string `json:"pathRulesRevision"`
+			} `json:"site"`
+		}
+		var out any
+		if w.segment == "path-rules" {
+			out = &rules
+			if revision != "" {
+				w.body["revision"] = revision
+			}
+		}
+		if err := r.data.client.Do(ctx, w.method, r.path(org, cur.Slug, w.segment), nil, w.body, out); err != nil {
 			var apiErr *client.APIError
 			if errors.As(err, &apiErr) && apiErr.Code == "public_path_token_exchange" {
 				return fmt.Errorf("%s: %w. In Terraform: switch authproxy_site_backend_auth off token_exchange in an earlier "+
 					"apply, then add the public path rules", w.segment, err)
 			}
 			return fmt.Errorf("%s: %w", w.segment, err)
+		}
+		if w.segment == "path-rules" {
+			revision = rules.Site.Revision
 		}
 		return nil
 	}
@@ -813,6 +830,7 @@ func (r *siteResource) apply(ctx context.Context, org string, plan *siteModel, c
 			return cur, err
 		}
 		current.fromView(org, next)
+		revision = next.PathRulesRevision
 		ws = r.writes(*plan, current)
 	}
 	for _, w := range ws {
@@ -920,9 +938,41 @@ func (r *siteResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
+// siteChanged: an error when the site's settings aren't what the last refresh read (they have no version in the API). What
+// other resources write (backend authentication, Code Mode) or AuthProxy derives (the address) isn't compared: it may
+// change in the same apply.
+func siteChanged(org string, cur siteView, state, plan siteModel) error {
+	now := state
+	now.fromView(org, cur)
+	rules := now.PathRules
+	if !plan.PathRules.IsUnknown() && canonicalPathRules(pathRulesBody(rules)) == canonicalPathRules(pathRulesBody(plan.PathRules)) {
+		rules = plan.PathRules // the same rules in another spelling
+	}
+	return changedAttributes([]attributeValues{
+		{"site_type", state.SiteType, now.SiteType, plan.SiteType},
+		{"backend_url", state.BackendURL, now.BackendURL, plan.BackendURL},
+		{"tunnel", state.Tunnel, now.Tunnel, plan.Tunnel},
+		{"enabled", state.Enabled, now.Enabled, plan.Enabled},
+		{"session_duration", state.SessionDuration, now.SessionDuration, plan.SessionDuration},
+		{"session_refresh", state.SessionRefresh, now.SessionRefresh, plan.SessionRefresh},
+		{"session_max_lifetime", state.SessionMaxLifetime, now.SessionMaxLifetime, plan.SessionMaxLifetime},
+		{"attribute_max_age", state.AttributeMaxAge, now.AttributeMaxAge, plan.AttributeMaxAge},
+		{"cimd_enabled", state.CimdEnabled, now.CimdEnabled, plan.CimdEnabled},
+		{"dcr_enabled", state.DcrEnabled, now.DcrEnabled, plan.DcrEnabled},
+		{"cimd_allowed_hosts", state.CimdAllowedHosts, now.CimdAllowedHosts, plan.CimdAllowedHosts},
+		{"mcp_apps", state.McpApps, now.McpApps, plan.McpApps},
+		{"id_jag", state.IDJag, now.IDJag, plan.IDJag},
+		{"access_requests", state.AccessRequests, now.AccessRequests, plan.AccessRequests},
+		{"identity_assertion", state.IdentityAssertion, now.IdentityAssertion, plan.IdentityAssertion},
+		{"path_rules", state.PathRules, rules, plan.PathRules},
+		{"public_requests_per_minute", state.PublicRequestsPerMinute, now.PublicRequestsPerMinute, plan.PublicRequestsPerMinute},
+	})
+}
+
 func (r *siteResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan siteModel
+	var plan, state siteModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -932,6 +982,9 @@ func (r *siteResource) Update(ctx context.Context, req resource.UpdateRequest, r
 		if f := unknownPathRuleField(cur.PathRules); f != "" {
 			err = unknownRuleFieldError(f)
 		}
+	}
+	if err == nil {
+		err = siteChanged(org, cur, state, plan)
 	}
 	if err != nil {
 		addError(&resp.Diagnostics, "Could not update the site", err)

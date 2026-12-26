@@ -43,13 +43,16 @@ type fakeAPI struct {
 	operatorView bool
 	// missingOps: operations the fake's operation index leaves out (an older or renamed registry).
 	missingOps map[string]bool
+	// versions: writes per "collection/slug" (fake_versions_test.go).
+	versionMu sync.Mutex
+	versions  map[string]int
 }
 
 func newFakeAPI(org string) *fakeAPI {
-	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, servers: map[string]*fakeMCPServer{}, clients: map[string]map[string]any{}, siteMap: map[string]*fakeSite{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}}
+	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, servers: map[string]*fakeMCPServer{}, clients: map[string]map[string]any{}, siteMap: map[string]*fakeSite{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}, versions: map[string]int{}}
 }
 
-func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	raw, _ := io.ReadAll(r.Body)

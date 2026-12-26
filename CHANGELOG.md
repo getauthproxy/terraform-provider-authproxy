@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- An update never undoes a change somebody made in AuthProxy after Terraform's last refresh: it stops with "it changed
+  meanwhile", writes nothing of that resource, and says what to do. Organization entities and rule lists name the version
+  they were read at (`expectedUpdatedAt`, `revision`); site settings, attachments and rate-limit policies are read again
+  right before the write and compared.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

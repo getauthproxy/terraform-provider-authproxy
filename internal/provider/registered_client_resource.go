@@ -62,6 +62,7 @@ type registeredClientModel struct {
 type registeredClientView struct {
 	ClientID     string   `json:"clientId"`
 	Slug         string   `json:"slug"`
+	UpdatedAt    *string  `json:"updatedAt"`
 	Name         string   `json:"name"`
 	Description  *string  `json:"description"`
 	ClientType   string   `json:"clientType"`
@@ -316,6 +317,7 @@ func (r *registeredClientResource) Create(ctx context.Context, req resource.Crea
 	}
 	plan.fromView(org, out.RegisteredClient)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.RegisteredClient.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.RegisteredClient.Slug))...)
 }
 
@@ -342,6 +344,7 @@ func (r *registeredClientResource) Read(ctx context.Context, req resource.ReadRe
 	}
 	state.fromView(org, out.RegisteredClient)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.RegisteredClient.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
@@ -358,12 +361,14 @@ func (r *registeredClientResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 	var out registeredClientEnvelope
+	expectVersion(ctx, req.Private, body)
 	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the registered client", err)
 		return
 	}
 	plan.fromView(org, out.RegisteredClient)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.RegisteredClient.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 

@@ -47,6 +47,7 @@ type serviceAccountModel struct {
 type serviceAccountView struct {
 	ID              string  `json:"id"`
 	Slug            string  `json:"slug"`
+	UpdatedAt       *string `json:"updatedAt"`
 	Name            string  `json:"name"`
 	Description     *string `json:"description"`
 	Scopes          string  `json:"scopes"`
@@ -209,6 +210,7 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 	}
 	plan.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.ServiceAccount.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.ServiceAccount.Slug))...)
 }
 
@@ -235,6 +237,7 @@ func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 	state.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.ServiceAccount.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.ServiceAccount.Slug))...)
 }
 
@@ -246,12 +249,15 @@ func (r *serviceAccountResource) Update(ctx context.Context, req resource.Update
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
 	var out serviceAccountEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPatch, client.Path("api", org, "service-accounts", slug), nil, plan.updateBody(), &out); err != nil {
+	body := plan.updateBody()
+	expectVersion(ctx, req.Private, body)
+	if err := r.data.client.Do(ctx, http.MethodPatch, client.Path("api", org, "service-accounts", slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the service account", err)
 		return
 	}
 	plan.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.ServiceAccount.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 

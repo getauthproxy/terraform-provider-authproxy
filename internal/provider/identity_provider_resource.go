@@ -101,6 +101,7 @@ type tokenExchangeView struct {
 type identityProviderView struct {
 	ID          string  `json:"id"`
 	Slug        string  `json:"slug"`
+	UpdatedAt   *string `json:"updatedAt"`
 	Name        string  `json:"name"`
 	Description *string `json:"description"`
 	OIDC        *struct {
@@ -688,6 +689,7 @@ func (r *identityProviderResource) Create(ctx context.Context, req resource.Crea
 	plan.ClientSecretWOVersion = version
 	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.IdentityProvider.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
@@ -725,6 +727,7 @@ func (r *identityProviderResource) Read(ctx context.Context, req resource.ReadRe
 	state.ClientSecretWOVersion = version
 	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.IdentityProvider.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
@@ -766,6 +769,7 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 		return
 	}
 	var out identityProviderEnvelope
+	expectVersion(ctx, req.Private, body)
 	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the identity provider", err)
 		return
@@ -775,6 +779,7 @@ func (r *identityProviderResource) Update(ctx context.Context, req resource.Upda
 	plan.ClientSecretWOVersion = version
 	resp.Diagnostics.Append(storeServerTokenExchange(ctx, resp.Private, out.IdentityProvider.TokenExchange)...)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.IdentityProvider.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 

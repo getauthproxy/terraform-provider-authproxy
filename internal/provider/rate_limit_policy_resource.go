@@ -67,6 +67,7 @@ func (m *rateLimitPolicyModel) limits() []*types.Int64 {
 type rateLimitPolicyView struct {
 	ID                string  `json:"id"`
 	Slug              string  `json:"slug"`
+	UpdatedAt         *string `json:"updatedAt"`
 	Name              string  `json:"name"`
 	Description       *string `json:"description"`
 	RequestsPerMinute *int64  `json:"requestsPerMinute"`
@@ -213,6 +214,7 @@ func (r *rateLimitPolicyResource) Create(ctx context.Context, req resource.Creat
 	}
 	plan.fromView(org, out.RateLimitPolicy)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.RateLimitPolicy.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.RateLimitPolicy.Slug))...)
 }
 
@@ -239,6 +241,7 @@ func (r *rateLimitPolicyResource) Read(ctx context.Context, req resource.ReadReq
 	}
 	state.fromView(org, out.RateLimitPolicy)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.RateLimitPolicy.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
@@ -250,12 +253,23 @@ func (r *rateLimitPolicyResource) Update(ctx context.Context, req resource.Updat
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
 	var out rateLimitPolicyEnvelope
+	// This update takes no version: compare it here, right before the write.
+	err := r.data.client.Do(ctx, http.MethodGet, r.path(org, slug), nil, nil, &out)
+	if err == nil {
+		err = sameVersion(ctx, req.Private, out.RateLimitPolicy.UpdatedAt)
+	}
+	if err != nil {
+		addError(&resp.Diagnostics, "Could not update the rate-limit policy", err)
+		return
+	}
+	out = rateLimitPolicyEnvelope{} // a limit the answer leaves out must not stay from the read
 	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.updateBody(), &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the rate-limit policy", err)
 		return
 	}
 	plan.fromView(org, out.RateLimitPolicy)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.RateLimitPolicy.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 

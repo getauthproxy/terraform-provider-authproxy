@@ -64,6 +64,18 @@ Terraform 1.12.
 - A secret AuthProxy generates (a site's origin secret, a confidential client's secret, service-account tokens) is
   never read into state: read or rotate it in the dashboard or with the CLI (each resource's page says how).
 
+## Changes made outside Terraform
+
+Every plan reads AuthProxy first and shows what an apply would change back. A change somebody makes **after** that (in
+the dashboard, with the CLI, in another run) is never undone unseen: the update stops with "it changed meanwhile",
+nothing of that resource is written, and the next `terraform plan` shows the change. Keep it by putting it in the
+configuration, or apply the new plan to change it back.
+
+- Entities and rule lists name the version they were read at, and AuthProxy refuses the write if it is an older one.
+- A site's own settings, attachments and rate-limit policies are read again right before the write and compared.
+- `-refresh=false` and saved plan files keep the version of their own refresh, so they stop too.
+- A `terraform destroy` deletes what it planned to delete, changed meanwhile or not.
+
 ## Compatibility check
 
 At configure time the provider reads AuthProxy's operation index (`GET /api/_manifest?index=true`): when AuthProxy
