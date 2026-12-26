@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Terraform 1.11 and OpenTofu 1.11, something deleted outside Terraform failed the plan ("Missing Resource Identity After
+  Read") instead of being created again.
 - A policy's conditions, tool rules and other nested settings that come from a module's optional variable no longer fail
   `terraform validate`.
 - A site that moves to `web` and to a tunnel in one apply no longer fails when its old backend had a path.

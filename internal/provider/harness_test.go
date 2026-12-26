@@ -164,6 +164,7 @@ type harness struct {
 	t        *testing.T
 	org      string
 	contract bool
+	tfPath   string   // the terraform or tofu binary
 	api      *fakeAPI // nil in contract mode
 	rec      *recorder
 	srv      *httptest.Server
@@ -183,11 +184,19 @@ func newHarness(t *testing.T) *harness {
 	if runtime.GOOS == "windows" {
 		t.Skip("end to end: the fake CLI is a shell script")
 	}
-	tf, err := exec.LookPath("terraform")
+	// AUTHPROXY_TF_BINARY: another Terraform, or an OpenTofu, by path.
+	name := os.Getenv("AUTHPROXY_TF_BINARY")
+	if name == "" {
+		name = "terraform"
+	}
+	tf, err := exec.LookPath(name)
 	if err != nil {
+		if name != "terraform" {
+			t.Fatalf("AUTHPROXY_TF_BINARY: %v", err)
+		}
 		t.Skip("end to end: terraform is not on PATH")
 	}
-	h := &harness{t: t, org: "acme", applied: map[string]bool{}}
+	h := &harness{t: t, tfPath: tf, org: "acme", applied: map[string]bool{}}
 	var inner http.Handler
 	if base := os.Getenv("AUTHPROXY_CONTRACT_URL"); base != "" {
 		u, err := contractURL(base)
@@ -227,10 +236,11 @@ func newHarness(t *testing.T) *harness {
 	must(t, os.WriteFile(rc, []byte(fmt.Sprintf(`provider_installation {
   dev_overrides {
     "registry.terraform.io/getauthproxy/authproxy" = %q
+    "registry.opentofu.org/getauthproxy/authproxy" = %q
   }
   direct {}
 }
-`, h.bin)), 0o600))
+`, h.bin, h.bin)), 0o600))
 
 	// The fake CLI prints $DIR/stdout and $DIR/stderr and exits with $DIR/exit, and logs its arguments.
 	h.cliDir = t.TempDir()
@@ -355,10 +365,11 @@ func (h *harness) tf(dir string, args ...string) (int, string) {
 	if len(args) > 0 && (args[0] == "apply" || args[0] == "import") {
 		h.applied[dir] = true
 	}
-	cmd := exec.Command("terraform", append(args, "-no-color")...)
+	cmd := exec.Command(h.tfPath, append(args, "-no-color")...)
 	cmd.Dir = dir
 	cmd.Env = h.env
 	out, err := cmd.CombinedOutput()
+	h.indentState(dir)
 	if ee, ok := err.(*exec.ExitError); ok {
 		return ee.ExitCode(), string(out)
 	}
@@ -366,6 +377,19 @@ func (h *harness) tf(dir string, args ...string) (int, string) {
 		h.t.Fatalf("terraform %v: %v", args, err)
 	}
 	return 0, string(out)
+}
+
+// indentState: OpenTofu writes the state on one line, Terraform indented, as the tests read it.
+func (h *harness) indentState(dir string) {
+	file := filepath.Join(dir, "terraform.tfstate")
+	raw, err := os.ReadFile(file)
+	if err != nil || bytes.Contains(raw, []byte("\n  ")) {
+		return
+	}
+	var out bytes.Buffer
+	if json.Indent(&out, raw, "", "  ") == nil && out.Len() > 0 {
+		must(h.t, os.WriteFile(file, out.Bytes(), 0o600))
+	}
 }
 
 func (h *harness) apply(dir, config string) string {

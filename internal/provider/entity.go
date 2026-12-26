@@ -93,6 +93,18 @@ func goneOrError(ctx context.Context, c *client.Client, org, collection string, 
 	return err
 }
 
+// removeGone takes a resource that no longer exists out of the state, for the next plan to create again. Its identity is still
+// set: Terraform before 1.12 and OpenTofu before 1.12 keep none, and the framework refuses a read that ends without one.
+func removeGone(ctx context.Context, resp *resource.ReadResponse, identity map[string]string) {
+	resp.State.RemoveResource(ctx)
+	if resp.Identity == nil {
+		return
+	}
+	for name, v := range identity {
+		resp.Diagnostics.Append(resp.Identity.SetAttribute(ctx, path.Root(name), v)...)
+	}
+}
+
 // importEntity takes `<organization>/<slug>` or an identity block and sets organization, slug, id and the identity.
 func importEntity(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
 	var org, slug string

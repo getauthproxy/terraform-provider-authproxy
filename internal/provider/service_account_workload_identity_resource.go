@@ -545,7 +545,7 @@ func (r *workloadIdentityResource) Read(ctx context.Context, req resource.ReadRe
 	org, sa, id := state.Organization.ValueString(), state.ServiceAccount.ValueString(), state.IdentityID.ValueString()
 	v, err := r.find(ctx, org, sa, id)
 	if err == nil && v == nil {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "service_account": sa, "identity_id": id})
 		return
 	}
 	if err == nil {

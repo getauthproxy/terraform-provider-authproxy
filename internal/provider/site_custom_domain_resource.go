@@ -186,7 +186,7 @@ func (r *siteCustomDomainResource) Read(ctx context.Context, req resource.ReadRe
 		return
 	}
 	if !found || now.CustomDomain == nil {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site})
 		return
 	}
 	state.fromView(now.CustomDomain)
@@ -438,7 +438,7 @@ func (r *siteDomainActivationResource) Read(ctx context.Context, req resource.Re
 	}
 	v := now.CustomDomain
 	if !found || v == nil || (!state.Hostname.IsNull() && v.Hostname != state.Hostname.ValueString()) {
-		resp.State.RemoveResource(ctx) // gone, or another one
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site}) // gone, or another one
 		return
 	}
 	state.Hostname, state.Primary, state.Status = types.StringValue(v.Hostname), types.BoolValue(v.Primary), types.StringValue(v.Status)
