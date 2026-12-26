@@ -212,8 +212,9 @@ func (r *accessPolicyResource) Schema(_ context.Context, _ resource.SchemaReques
 	}
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "An organization access policy: one rule, `allow` (who gets in) or `deny` (who is refused, whatever " +
-			"any allow says), whose conditions must all hold (the values inside one condition are alternatives). Attach it to " +
-			"sites with `authproxy_site_access_policy`; a change applies to every site it is attached to.",
+			"any allow says). `emails` and `domains` are alternatives (somebody in either one matches); every other condition given " +
+			"must hold too (the values inside one condition are alternatives). Attach it to sites with " +
+			"`authproxy_site_access_policy`; a change applies to every site it is attached to.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "`<organization>/<slug>`, also the import id."},
 			"organization": schema.StringAttribute{Optional: true, Computed: true, PlanModifiers: replace,
@@ -228,9 +229,9 @@ func (r *accessPolicyResource) Schema(_ context.Context, _ resource.SchemaReques
 				Validators: []validator.String{oneOf("allow", "deny")}, MarkdownDescription: "`allow` (default) or `deny`."},
 			"rules": schema.SingleNestedAttribute{Required: true, MarkdownDescription: "The conditions.",
 				Attributes: map[string]schema.Attribute{
-					"emails": strSet("Emails (lowercase). In an allow, empty emails and domains admit nobody; `*` alone admits every signed-in user.",
+					"emails": strSet("Emails (lowercase): somebody in `emails` or in `domains` matches. An allow without either must name a group, a claim, GitHub organizations or teams, or service accounts. `*` alone matches every signed-in user.",
 						lowerTrimmed(254), 100, true),
-					"domains": strSet("Email domains (lowercase), or `*`.", lowerTrimmed(253), 10, true),
+					"domains": strSet("Email domains (lowercase), or `*`: an alternative to `emails`, not a further condition.", lowerTrimmed(253), 10, true),
 					"require_identity_providers": schema.SetNestedAttribute{Optional: true, Computed: true,
 						Default: setdefault.StaticValue(types.SetValueMust(types.ObjectType{AttrTypes: map[string]attr.Type{
 							"identity_provider": types.StringType, "tenants": types.SetType{ElemType: types.StringType}}}, []attr.Value{})),
@@ -626,7 +627,7 @@ func (r *accessPolicyResource) Read(ctx context.Context, req resource.ReadReques
 			addError(&resp.Diagnostics, "Could not read the access policy", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 		return
 	}
 	if err == nil {

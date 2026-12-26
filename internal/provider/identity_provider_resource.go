@@ -707,7 +707,7 @@ func (r *identityProviderResource) Read(ctx context.Context, req resource.ReadRe
 			addError(&resp.Diagnostics, "Could not read the identity provider", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 		return
 	}
 	if err != nil {
