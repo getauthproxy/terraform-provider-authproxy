@@ -1,0 +1,71 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Sites"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- A create never overwrites what was set in the dashboard: it stops and names the `terraform import` command. Destroy
+  removes it. Removed outside Terraform, the next plan sets it again.
+- One per site, and as many per organization as its limit allows (1 on the Free plan). A subdomain, not the bare domain.
+- Keep both DNS records for as long as you use the domain: without them AuthProxy disconnects it after some days.
+- Another `hostname` replaces the domain: the old one and the tokens issued for it stop working for good.
+- `status` is what AuthProxy saw last; it moves by itself and is no change to apply.
+
+The whole of it in one apply, with the DNS records at Cloudflare (any DNS provider works the same):
+
+```terraform
+resource "authproxy_site_custom_domain" "admin" {
+  site     = authproxy_site.admin.slug
+  hostname = "admin.example.com"
+}
+
+resource "cloudflare_dns_record" "ownership" {
+  zone_id = var.zone_id
+  type    = "TXT"
+  name    = authproxy_site_custom_domain.admin.ownership_record.name
+  content = "\"${authproxy_site_custom_domain.admin.ownership_record.value}\""
+  ttl     = 300
+}
+
+resource "cloudflare_dns_record" "traffic" {
+  zone_id = var.zone_id
+  type    = "CNAME"
+  name    = authproxy_site_custom_domain.admin.traffic_record.name
+  content = authproxy_site_custom_domain.admin.traffic_record.value
+  proxied = false # "DNS only": a proxied record can't be connected
+  ttl     = 300
+}
+
+resource "authproxy_site_custom_domain_activation" "admin" {
+  site     = authproxy_site_custom_domain.admin.site
+  hostname = authproxy_site_custom_domain.admin.hostname
+  primary  = true
+
+  depends_on = [cloudflare_dns_record.ownership, cloudflare_dns_record.traffic]
+}
+```
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<site>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

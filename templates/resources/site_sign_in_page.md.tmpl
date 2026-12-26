@@ -1,0 +1,38 @@
+---
+page_title: "{{.Name}} {{.Type}} - {{.RenderedProviderName}}"
+subcategory: "Sites"
+description: |-
+{{ .Description | plainmarkdown | trimspace | prefixlines "  " }}
+---
+
+# {{.Name}} ({{.Type}})
+
+{{ .Description | trimspace }}
+
+## Example Usage
+
+{{ tffile .ExampleFile }}
+
+## Behaviour
+
+- A create never overwrites what was set in the dashboard: it stops and names the `terraform import` command. Destroy
+  removes it. Removed outside Terraform, the next plan sets it again.
+- Web sites only, and not with token exchange as the backend authentication. AuthProxy requests the page once, on every
+  create and update: deploy the app first. If it doesn't answer, nothing is set.
+- A `restrict` path rule must not cover the page or its folders.
+- A warning counts the files the page loads from outside `assets`: people can't read those before they sign in.
+- If the page stops answering later, visitors get AuthProxy's own.
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Import
+
+Import by id, `<organization>/<site>`:
+
+{{ codefile "shell" .ImportFile }}
+
+Or with an `import` block and the resource identity (Terraform 1.12 or later):
+
+{{ tffile .ImportIdentityConfigFile }}
+
+{{ .IdentitySchemaMarkdown | trimspace }}

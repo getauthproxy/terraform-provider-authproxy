@@ -94,6 +94,8 @@ type siteModel struct {
 	IdentityAssertion        types.Object `tfsdk:"identity_assertion"`
 	PathRules                types.List   `tfsdk:"path_rules"`
 	PublicRequestsPerMinute  types.Int64  `tfsdk:"public_requests_per_minute"`
+	App                      types.String `tfsdk:"app"`
+	AppAddress               types.String `tfsdk:"app_address"`
 	SiteID                   types.String `tfsdk:"site_id"`
 	Subdomain                types.String `tfsdk:"subdomain"`
 	URL                      types.String `tfsdk:"url"`
@@ -127,6 +129,8 @@ type siteView struct {
 	IdentityAssertionMethod string         `json:"identityAssertionMethod"`
 	IdentityAssertionConfig map[string]any `json:"identityAssertionConfig"`
 	Template                *string        `json:"template"`
+	App                     *string        `json:"app"`
+	AppAddress              *string        `json:"appAddress"`
 	PathRules               []pathRuleView `json:"pathRules"`
 	PathRulesRevision       string         `json:"pathRulesRevision"`
 	PublicRequestsPerMinute *float64       `json:"publicRequestsPerMinute"`
@@ -237,6 +241,15 @@ func (r *siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 			"public_requests_per_minute": schema.Int64Attribute{Optional: true, Computed: true,
 				Default: int64default.StaticInt64(defaultPublicRequestsPerMinute), Validators: []validator.Int64{int64Range{1, 10000}},
 				MarkdownDescription: "Per-IP limit on public paths, requests per minute (1-10000, default 120)."},
+			"app": schema.StringAttribute{Optional: true, Computed: true, Validators: []validator.String{matches(appKeyRE, "an app's key, such as grafana, or none")},
+				MarkdownDescription: "The app behind the site, so that AuthProxy's checks and configuration lines fit it: `gitea`, " +
+					"`grafana`, `metabase`, `n8n`, `open_webui`, `superset`, `uptime_kuma`, a key AuthProxy added since, or `none`. " +
+					"It only records the app: give the site what the app's guide asks for with `identity_assertion` and " +
+					"`app_address`. Web sites on your own backend. Not set: left as it is in AuthProxy."},
+			"app_address": schema.StringAttribute{Optional: true, Computed: true, Validators: []validator.String{oneOf("backend", "site")},
+				MarkdownDescription: "Which address the app thinks it has: `backend` (its own; right for most apps, and what a new site " +
+					"gets) or `site` (this site's: for an app configured with that address). Not with `tunnel` (use the " +
+					"connector's `--host-header`) or `template`. Not set: left as it is in AuthProxy."},
 			"site_id":   schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "AuthProxy's internal id."},
 			"subdomain": schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "The site's subdomain."},
 			"url":       schema.StringAttribute{Computed: true, PlanModifiers: keep, MarkdownDescription: "The site's address."},
@@ -246,6 +259,11 @@ func (r *siteResource) Schema(_ context.Context, _ resource.SchemaRequest, resp 
 		},
 	}
 }
+
+var appKeyRE = regexp.MustCompile(`^[a-z][a-z0-9_]{0,39}$`)
+
+// noApp: `app` when none is recorded (AuthProxy leaves the field out).
+const noApp = "none"
 
 var headerNameRE = regexp.MustCompile("^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
 
@@ -288,6 +306,16 @@ func (r *siteResource) ValidateConfig(ctx context.Context, req resource.Validate
 	if set(c.Template) && set(c.SiteType) {
 		resp.Diagnostics.AddAttributeError(path.Root("site_type"), "Type decided by the template",
 			"A template decides the site's type: leave site_type out.")
+	}
+	for name, v := range map[string]types.String{"app": c.App, "app_address": c.AppAddress} {
+		switch {
+		case !known(v) || v.ValueString() == noApp:
+		case set(c.Template):
+			resp.Diagnostics.AddAttributeError(path.Root(name), "Not with a template", name+" is for a site on your own backend: a template brings its own.")
+		case name == "app_address" && set(c.Tunnel):
+			resp.Diagnostics.AddAttributeError(path.Root(name), "Not with a tunnel",
+				"On a tunnel site the connector decides which address the app sees: use its --host-header option.")
+		}
 	}
 	if set(c.TemplateOption) && !set(c.Template) {
 		resp.Diagnostics.AddAttributeError(path.Root("template_option"), "No template", "template_option needs template.")
@@ -455,6 +483,13 @@ func (r *siteResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRe
 	} else {
 		plan.CodeMode = state.CodeMode
 	}
+	// Left to AuthProxy when not configured: kept, so an unrelated change doesn't show them as unknown.
+	if !replaced && cfg.App.IsNull() {
+		plan.App = state.App
+	}
+	if !replaced && cfg.AppAddress.IsNull() {
+		plan.AppAddress = state.AppAddress
+	}
 	// Used at create only: kept from state when not configured (null after an import); a configured change is recorded,
 	// with a warning when it differs from what the site was created with.
 	if !replaced {
@@ -598,6 +633,11 @@ func (m *siteModel) fromView(org string, v siteView) {
 	m.IdentityAssertion = assertionFromView(v)
 	m.PathRules = pathRulesValue(v.PathRules, m.PathRules)
 	m.PublicRequestsPerMinute = num(v.PublicRequestsPerMinute, defaultPublicRequestsPerMinute)
+	m.App = types.StringValue(noApp)
+	if v.App != nil && *v.App != "" {
+		m.App = types.StringValue(*v.App)
+	}
+	m.AppAddress = str(v.AppAddress)
 	m.SiteID = types.StringValue(v.ID)
 	m.Subdomain = types.StringValue(v.Subdomain)
 	m.URL = str(v.URL)
@@ -696,6 +736,17 @@ func (r *siteResource) writes(plan, cur siteModel) []siteWrite {
 			}
 		}
 		add(http.MethodPatch, "backend", map[string]any{"backendUrl": plan.BackendURL.ValueString()})
+	}
+	if known(plan.App) && !plan.App.Equal(cur.App) {
+		// Only the record: the settings an app needs are this resource's own attributes.
+		b := map[string]any{"app": nil, "applySettings": false}
+		if a := plan.App.ValueString(); a != noApp {
+			b["app"] = a
+		}
+		add(http.MethodPatch, "app", b)
+	}
+	if known(plan.AppAddress) && !plan.AppAddress.Equal(cur.AppAddress) {
+		add(http.MethodPatch, "app-address", map[string]any{"appAddress": plan.AppAddress.ValueString()})
 	}
 	if !plan.PathRules.IsUnknown() && (canonicalPathRules(pathRulesBody(plan.PathRules)) != canonicalPathRules(pathRulesBody(cur.PathRules)) ||
 		(known(plan.PublicRequestsPerMinute) && !plan.PublicRequestsPerMinute.Equal(cur.PublicRequestsPerMinute))) {
@@ -988,6 +1039,8 @@ func siteValues(state, now, plan siteModel, rules types.List) []attributeValues 
 		{"backend_url", state.BackendURL, backendURL, plan.BackendURL},
 		{"tunnel", state.Tunnel, now.Tunnel, plan.Tunnel},
 		{"enabled", state.Enabled, now.Enabled, plan.Enabled},
+		{"app", state.App, now.App, plan.App},
+		{"app_address", state.AppAddress, now.AppAddress, plan.AppAddress},
 		{"session_duration", state.SessionDuration, now.SessionDuration, plan.SessionDuration},
 		{"session_refresh", state.SessionRefresh, now.SessionRefresh, plan.SessionRefresh},
 		{"session_max_lifetime", state.SessionMaxLifetime, now.SessionMaxLifetime, plan.SessionMaxLifetime},

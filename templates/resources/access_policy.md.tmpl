@@ -20,7 +20,9 @@ condition are alternatives). Deny wins over allow; the order of a site's policie
 
 - Conditions: `emails`, `domains` (lowercase; `*` alone admits every signed-in user), `require_identity_providers`
   (with Entra `tenants` for the built-in `microsoft`), `service_accounts`, `ip_ranges` and `countries` (`in` or
-  `not_in`), `groups`, `claim` (string values only in this version), `github` (`orgs`, `teams`).
+  `not_in`), `groups`, `claim` (string values only in this version), `github` (`orgs`, `teams`), `clients` (the app the
+  request comes from: `registered` clients, `hosts` of websites; MCP and API sites, never together with
+  `service_accounts`).
 - A condition removed from the configuration is removed from the policy; lists go back to empty.
 - A policy whose stored rules this version can't express (a number or boolean claim value, rules a newer AuthProxy
   added) is refused at read time instead of being rewritten: manage it in the dashboard.

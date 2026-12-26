@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `authproxy_access_policy`: `rules.clients`, conditions on the app a request comes from (registered clients, websites).
+- `authproxy_site`: `app` (the app behind the site) and `app_address` (which address the app thinks it has).
+- `authproxy_site_mcp_server`: `confirm = "caller"` on a tool rule (a person confirms each call), rules of kind `event`,
+  `tool_guard` (off, watch, hold) and `events`.
+- `authproxy_site_mcp_guardrails`: limits on tool arguments, secrets refused or hidden, as a trial or enforced.
+- `authproxy_site_custom_domain` and `authproxy_site_custom_domain_activation`: your own hostname, its DNS records as
+  outputs, and a wait until it is active, all in one apply.
+- `authproxy_site_branding`, `authproxy_site_sign_in_page` and `authproxy_site_event_webhooks`.
+
 ### Changed
 
 - An update never undoes a change somebody made in AuthProxy after Terraform's last refresh: it stops with "it changed
@@ -16,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A policy's conditions, tool rules and other nested settings that come from a module's optional variable no longer fail
+  `terraform validate`.
 - A site that moves to `web` and to a tunnel in one apply no longer fails when its old backend had a path.
 
 ## [0.2.0] - 2026-12-20

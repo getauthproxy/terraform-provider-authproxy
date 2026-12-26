@@ -48,6 +48,8 @@ output "admin_url" {
 ### Read-Only
 
 - `access_requests` (Boolean) People refused by the access policies may ask for access from the 403 page (default false; owners and admins).
+- `app` (String) The app behind the site, so that AuthProxy's checks and configuration lines fit it: `gitea`, `grafana`, `metabase`, `n8n`, `open_webui`, `superset`, `uptime_kuma`, a key AuthProxy added since, or `none`. It only records the app: give the site what the app's guide asks for with `identity_assertion` and `app_address`. Web sites on your own backend. Not set: left as it is in AuthProxy.
+- `app_address` (String) Which address the app thinks it has: `backend` (its own; right for most apps, and what a new site gets) or `site` (this site's: for an app configured with that address). Not with `tunnel` (use the connector's `--host-header`) or `template`. Not set: left as it is in AuthProxy.
 - `attribute_max_age` (Number) How long identity-provider attributes (groups, claims) are trusted before a new sign-in, in seconds (900-604800); not set: AuthProxy's default, 8 hours.
 - `backend_auth_method` (String) How AuthProxy authenticates to the backend (read only here).
 - `backend_url` (String) The backend AuthProxy forwards to, reachable from the internet (a local or private address is refused: use `tunnel`). Required unless `template` or `tunnel` is set.
