@@ -484,6 +484,9 @@ func (r *workloadIdentityResource) Create(ctx context.Context, req resource.Crea
 	}
 	const action = "Could not add the workload identity"
 	if err := r.data.client.Do(ctx, http.MethodPost, r.path(org, sa, "federated-identities"), nil, body, &out); err != nil {
+		if strings.Contains(err.Error(), "acknowledge.tenantWide") {
+			err = fmt.Errorf("%w In Terraform: acknowledge_tenant_wide = true confirms it", err)
+		}
 		addError(&resp.Diagnostics, action, err)
 		return
 	}

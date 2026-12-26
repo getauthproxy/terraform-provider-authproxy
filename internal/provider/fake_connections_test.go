@@ -59,8 +59,12 @@ func (f *fakeAPI) workloadIdentities(parts []string, body map[string]any, reply 
 				refuse(400, "invalid_federated_identity", "repositoryOwnerId: Owner id is required")
 				return
 			}
+			if fields["repositoryId"] == nil && body["acknowledgeTenantWide"] != true {
+				refuse(400, "invalid_federated_identity", "acknowledge.tenantWide: With no repository id, every repository of this owner can get a token. Add the repository id, or confirm \"every repository of this owner\".")
+				return
+			}
 			for k, x := range fields {
-				claims[map[string]string{"repositoryOwnerId": "repository_owner_id", "environment": "environment"}[k]] = x.(string)
+				claims[map[string]string{"repositoryOwnerId": "repository_owner_id", "repositoryId": "repository_id", "environment": "environment"}[k]] = x.(string)
 			}
 			v["issuer"] = "https://token.actions.githubusercontent.com"
 			if str("audience") == "" {

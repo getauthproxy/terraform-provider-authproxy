@@ -23,7 +23,7 @@ func (h *harness) identities() []any {
 }
 
 const (
-	presetIdentity = "  name   = \"Deploy\"\n  preset = \"github-actions\"\n  fields = { repositoryOwnerId = \"123456\", environment = \"production\" }"
+	presetIdentity = "  name   = \"Deploy\"\n  preset = \"github-actions\"\n  fields = { repositoryOwnerId = \"123456\", repositoryId = \"456789\", environment = \"production\" }"
 	rawIdentity    = "  name     = \"Runner\"\n  issuer   = \"https://issuer.example.com\"\n  audience = \"https://acme.example.com\"\n"
 )
 
@@ -88,7 +88,7 @@ func TestEndToEndWorkloadIdentityWrittenRawReadsAsAPreset(t *testing.T) {
 	h.apply(dir, identityBlock(presetIdentity))
 	v := h.identities()[0].(map[string]any)
 	cfg := identityBlock("  name = \"Deploy\"\n  issuer = \"" + v["issuer"].(string) + "\"\n  audience = \"" + v["audience"].(string) +
-		"\"\n  claims = { repository_owner_id = \"123456\", environment = \"production\" }")
+		"\"\n  claims = { repository_owner_id = \"123456\", repository_id = \"456789\", environment = \"production\" }")
 	writeConfig(t, dir, cfg)
 	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || strings.Contains(out, "must be replaced") {
 		t.Fatalf("(%d):\n%s", code, out)
@@ -117,6 +117,15 @@ func TestEndToEndWorkloadIdentityChecks(t *testing.T) {
 			t.Fatalf("%q: want %q (%d):\n%s", cfg, want, code, out)
 		}
 	}
+	// Every repository of an owner: only when the configuration says so.
+	wide := "  name = \"x\"\n  preset = \"github-actions\"\n  fields = { repositoryOwnerId = \"123456\" }\n"
+	writeConfig(t, dir, identityBlock(wide))
+	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false"); code == 0 || !strings.Contains(oneLine(out), "every repository of this owner") {
+		t.Fatalf("(%d):\n%s", code, out)
+	}
+	h.apply(dir, identityBlock(wide+"  acknowledge_tenant_wide = true"))
+	h.planIsEmpty(dir)
+	h.apply(dir, identityConfig(""))
 	// Refused by AuthProxy: the reason, and nothing in the state.
 	writeConfig(t, dir, identityBlock("  name = \"x\"\n  preset = \"github-actions\"\n  fields = { environment = \"production\" }"))
 	if code, out := h.tf(dir, "apply", "-auto-approve", "-input=false"); code == 0 || strings.Contains(readState(t, dir), "workload_identity") {
@@ -219,6 +228,7 @@ func TestEndToEndExportDestinationOTLP(t *testing.T) {
 	if d := h.destination(); d["protocol"] != "grpc" || len(d["headerNames"].([]any)) != 0 || d["sites"] != nil {
 		t.Fatalf("destination: %v", d)
 	}
+	dir = t.TempDir()
 	for rest, want := range map[string]string{
 		"  url_wo = \"https://a.example.com\"\n  protocol = \"grpc\"\n  encoding = \"json\"":                                             "json goes over http only",
 		"  url_wo = \"http://a.example.com\"":                                                                                            "must be an https:// URL",
@@ -344,6 +354,7 @@ func TestEndToEndConnectionProviderCustom(t *testing.T) {
 	h.planIsEmpty(dir)
 	h.apply(dir, connectionConfig("  template = \"microsoft\"\n  tenant = \"acme.example.com\""))
 	h.planIsEmpty(dir)
+	dir = t.TempDir()
 	for rest, want := range map[string]string{
 		"": "is required without a template",
 		"  template = \"github\"\n  issuer = \"https://x.example.com\"": "is set by the template",
