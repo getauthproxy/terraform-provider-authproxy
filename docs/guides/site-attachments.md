@@ -55,9 +55,16 @@ resource "authproxy_site_tool_rate_limit_policy" "wiki" {
   stays on the site. To replace a site's only provider, use `lifecycle { create_before_destroy = true }`, or the old one
   stays beside the new one.
 - **Detaching an identity provider can end for good the sessions and tokens of everyone who signed in with it on that site.**
-  So a plan that would detach one only to attach it again is refused. Renaming the resource, or changing its `count` or
-  `for_each` key, needs a `moved` block (then nothing is sent); `-replace` is never needed on an attachment, and
-  `terraform untaint` undoes a taint. Prefer `for_each` over `count`: with `count`, taking one out shifts the others.
+  So a plan that detaches one and attaches it again is refused:
+  - Renamed the resource, or changed its `for_each` key: add a `moved` block. Nothing is sent then.
+  - A list with `count`, where taking one out shifts the others: change to `for_each`, with a `moved` block from each index to
+    its key.
+  - `-replace` and `replace_triggered_by` are never needed on an attachment; `terraform untaint` undoes a taint.
+  - `terraform destroy` after such a change: add `-refresh=false`.
+
+  Terraform doesn't show the provider every case. These still detach and attach: a renamed resource that also moves to another
+  provider alias, a tainted one with `-refresh=false`, and a provider's slug that is known only during the apply (write
+  `slug` out). Look for "destroyed" next to an identity provider in the plan.
 - `-replace` (or a taint) of another attachment that has `create_before_destroy` fails as "Already attached": replace it
   without `create_before_destroy`.
 - The provider attaches and detaches one at a time per site. The lock is per provider process: two provider aliases on

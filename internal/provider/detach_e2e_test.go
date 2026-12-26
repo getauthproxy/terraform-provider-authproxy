@@ -79,6 +79,83 @@ func TestEndToEndIdentityProviderIsNeverDetachedToBeAttachedAgain(t *testing.T) 
 	}
 }
 
+// More ways to the same detach, found by an independent review; and what must still work.
+func TestEndToEndIdentityProviderDetachInOtherShapes(t *testing.T) {
+	idp := func(name, provider, extra string) string {
+		return "resource \"authproxy_site_identity_provider\" \"" + name + "\" {\n  site              = authproxy_site.s.slug\n  identity_provider = \"" + provider + "\"\n" + extra + "}\n"
+	}
+	site := strings.SplitN(attachIdPConfig("a", ""), "resource \"authproxy_site_identity_provider\"", 2)[0]
+	const after = "  depends_on = [authproxy_site_identity_provider.a]\n"
+	list := func(items string) string {
+		return site + "resource \"authproxy_site_identity_provider\" \"n\" {\n  count             = length([" + items + "])\n  site              = authproxy_site.s.slug\n  identity_provider = [" + items + "][count.index]\n}\n"
+	}
+	h := newHarness(t)
+	for name, c := range map[string]struct {
+		first, then string
+		args        []string
+		refused     bool
+	}{
+		"a chain of replacements": {site + idp("a", "google", "") + idp("c", "github", after), site + idp("a", "github", "") + idp("c", "microsoft", after), nil, true},
+		"one after the other":     {site + idp("a", "google", "") + idp("c", "github", ""), site + idp("a", "github", "") + idp("c", "microsoft", ""), []string{"-parallelism=1"}, true},
+		"an import, not moved": {site + idp("a", "google", ""), site + idp("b", "google", "") + "import {\n  to = authproxy_site_identity_provider.b\n  id = \"" + h.org + "/tf-signin/google\"\n}\n",
+			nil, true},
+		"a shifted count":     {list(`"google", "github"`), list(`"github"`), nil, true},
+		"the last of a count": {list(`"google", "github"`), list(`"google"`), nil, false},
+		"another provider":    {site + idp("a", "google", ""), site + idp("a", "microsoft", ""), nil, false},
+		"another site's":      {site + idp("a", "google", ""), site + idp("a", "google", "") + strings.NewReplacer(`"s"`, `"s2"`, "tf-signin", "tf-signin-2").Replace(site) + strings.ReplaceAll(idp("d", "google", ""), "site.s.", "site.s2."), nil, false},
+	} {
+		dir := t.TempDir()
+		h.apply(dir, c.first)
+		before := h.detaches()
+		writeConfig(t, dir, c.then)
+		code, out := h.tf(dir, append([]string{"apply", "-auto-approve", "-input=false"}, c.args...)...)
+		if c.refused && (code == 0 || !strings.Contains(oneLine(out), "detach and attach the same identity provider") || h.detaches() != before) {
+			t.Errorf("%s: want a refusal (%d, %d detached):\n%s", name, code, h.detaches()-before, out)
+		}
+		if !c.refused {
+			if code != 0 {
+				t.Errorf("%s (%d):\n%s", name, code, out)
+			}
+			h.planIsEmpty(dir)
+		}
+		if code, out := h.tf(dir, "destroy", "-auto-approve", "-input=false", "-refresh=false"); code != 0 {
+			t.Fatalf("%s: destroy (%d):\n%s", name, code, out)
+		}
+	}
+}
+
+// The way out of a shifted count that the message names: for_each, with a moved block from each index to its key.
+func TestEndToEndCountOfIdentityProvidersBecomesForEach(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	site := strings.SplitN(attachIdPConfig("a", ""), "resource \"authproxy_site_identity_provider\"", 2)[0]
+	h.apply(dir, site+`resource "authproxy_site_identity_provider" "n" {
+  count             = 2
+  site              = authproxy_site.s.slug
+  identity_provider = ["google", "github"][count.index]
+}
+`)
+	each := `resource "authproxy_site_identity_provider" "n" {
+  for_each          = toset(["github"])
+  site              = authproxy_site.s.slug
+  identity_provider = each.key
+}
+moved {
+  from = authproxy_site_identity_provider.n[0]
+  to   = authproxy_site_identity_provider.n["google"]
+}
+moved {
+  from = authproxy_site_identity_provider.n[1]
+  to   = authproxy_site_identity_provider.n["github"]
+}
+`
+	h.apply(dir, site+each)
+	h.planIsEmpty(dir)
+	if h.detaches() != 1 { // google, taken out
+		t.Fatalf("%d detached", h.detaches())
+	}
+}
+
 // A service account's attachment renamed without a moved block: its tokens there end, and the plan says so.
 func TestEndToEndRenamedAttachmentSaysWhatEnds(t *testing.T) {
 	h := newHarness(t)
@@ -101,7 +178,7 @@ resource "authproxy_site_service_account" "` + name + `" {
 	}
 	h.apply(dir, cfg("x"))
 	writeConfig(t, dir, cfg("renamed"))
-	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(oneLine(out), "ends the tokens it got there") {
+	if code, out := h.tf(dir, "plan", "-input=false"); code != 0 || !strings.Contains(oneLine(out), "end for good the tokens it got there") {
 		t.Fatalf("(%d):\n%s", code, out)
 	}
 }

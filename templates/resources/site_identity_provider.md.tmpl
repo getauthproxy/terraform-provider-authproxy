@@ -26,8 +26,8 @@ description: |-
   stays on the site. To replace a site's only provider, use `lifecycle { create_before_destroy = true }`, or the old one
   stays beside the new one.
 - **Detaching a provider can end for good the sessions and tokens of everyone who signed in with it on that site.** A plan
-  that would detach one only to attach it again is refused: a renamed resource or a changed `count` or `for_each` key needs
-  a `moved` block, and `-replace` is never needed here.
+  that detaches one and attaches it again is refused: a renamed resource needs a `moved` block, and `-replace` is never needed.
+  See the [Site attachments](../guides/site-attachments) guide, also for the cases that the provider can't see.
 
 {{ .SchemaMarkdown | trimspace }}
 

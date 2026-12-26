@@ -409,52 +409,78 @@ func (r *siteAttachmentResource) keptGuardrails(v attachmentValues) []map[string
 	return list
 }
 
-// seenAttached, seenPlanned: the attachments this provider process found in the state, and those it was asked to create. A plan
-// with both for one key would detach and attach the same thing (a resource renamed without a `moved` block, `-replace`, a
-// taint, a shifted `count`), in an order that Terraform chooses. Planning runs in one process, in any order.
+// attachmentsSeen: what this provider process saw of each attachment while it planned: held by a resource in the state, created
+// by one, leaving (its resource is destroyed or takes another key) or staying. One that leaves and also stays or comes would be
+// detached and attached again, or detached under a resource that keeps it: a resource renamed without a `moved` block or with an
+// `import` block, a shifted `count`, `-replace`, a taint. Terraform chooses the order of a plan's calls and of its changes, so
+// each call checks against the others so far. Not seen: another provider alias (its own process), a key known only after the
+// apply, a taint with -refresh=false.
+type attachmentSeen struct{ held, created, leaving, staying bool }
+
 var (
-	seenMu       sync.Mutex
-	seenAttached = map[string]bool{}
-	seenPlanned  = map[string]bool{}
+	attachmentsMu   sync.Mutex
+	attachmentsSeen = map[string]*attachmentSeen{}
 )
 
-// seen records one side and says whether the other one was there already.
-func seen(mine, other map[string]bool, key string) bool {
-	seenMu.Lock()
-	defer seenMu.Unlock()
-	mine[key] = true
-	return other[key]
+// see records something about an attachment, and says whether the plan takes it away and has it too.
+func see(key string, record func(*attachmentSeen)) bool {
+	attachmentsMu.Lock()
+	defer attachmentsMu.Unlock()
+	a := attachmentsSeen[key]
+	if a == nil {
+		a = &attachmentSeen{}
+		attachmentsSeen[key] = a
+	}
+	record(a)
+	return (a.created && a.held) || (a.leaving && (a.created || a.staying))
 }
 
-// planDetachToAttach: refuses a plan that detaches an identity provider only to attach it again, which ends for good what people
-// signed in to with it; for a service account or a registered client, whose tokens end, it warns.
-func (r *siteAttachmentResource) planDetachToAttach(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
-	creating, destroying := req.State.Raw.IsNull(), req.Plan.Raw.IsNull()
-	var src getter = resp.Plan
-	if !creating {
-		src = req.State
-	}
+// keyOf: the attachment's key for attachmentsSeen; "" while a part of it isn't known.
+func (r *siteAttachmentResource) keyOf(ctx context.Context, src getter, diags *diag.Diagnostics) (string, string, string) {
 	var org, site, key types.String
-	resp.Diagnostics.Append(src.GetAttribute(ctx, path.Root("organization"), &org)...)
-	resp.Diagnostics.Append(src.GetAttribute(ctx, path.Root("site"), &site)...)
-	resp.Diagnostics.Append(src.GetAttribute(ctx, path.Root(r.kind.keyAttr), &key)...)
+	diags.Append(src.GetAttribute(ctx, path.Root("organization"), &org)...)
+	diags.Append(src.GetAttribute(ctx, path.Root("site"), &site)...)
+	diags.Append(src.GetAttribute(ctx, path.Root(r.kind.keyAttr), &key)...)
 	if !known(org) || !known(site) || !known(key) {
-		return
+		return "", "", ""
 	}
-	k := r.runKey(org.ValueString(), site.ValueString(), key.ValueString())
+	return r.runKey(org.ValueString(), site.ValueString(), key.ValueString()), site.ValueString(), key.ValueString()
+}
+
+// planDetachToAttach: refuses a plan that detaches an identity provider and has it attached too, since a detach can end for good
+// what people signed in to with it; for a service account or a registered client, whose tokens end, it warns.
+func (r *siteAttachmentResource) planDetachToAttach(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	var before, after, site, key string
+	if !req.State.Raw.IsNull() {
+		before, site, key = r.keyOf(ctx, req.State, &resp.Diagnostics)
+	}
+	if !req.Plan.Raw.IsNull() {
+		var s, k string
+		if after, s, k = r.keyOf(ctx, resp.Plan, &resp.Diagnostics); before == "" {
+			site, key = s, k
+		}
+	}
 	both := false
-	if creating {
-		both = seen(seenPlanned, seenAttached, k)
-	} else {
-		both = seen(seenAttached, seenPlanned, k)
+	switch {
+	case before == "" && after == "":
+		return
+	case req.State.Raw.IsNull():
+		both = see(after, func(a *attachmentSeen) { a.created = true })
+	case before == after:
+		both = see(before, func(a *attachmentSeen) { a.held, a.staying = true, true })
+	default: // destroyed, or replaced by another one, which is planned as a create next
+		both = see(before, func(a *attachmentSeen) { a.held, a.leaving = true, true })
 	}
-	if !both || (!creating && !destroying) {
+	if !both {
 		return
 	}
-	what := fmt.Sprintf("%q is attached to site %q in the state, and this plan attaches it again as another resource or a new instance. "+
-		"Detaching it in between ends %s. Nothing about the attachment needs it. For a renamed resource or a changed count or "+
-		"for_each key, add a `moved` block (or use `terraform state mv`); don't use -replace on it, and undo a taint with "+
-		"`terraform untaint`.", key.ValueString(), site.ValueString(), r.kind.endsWith)
+	what := fmt.Sprintf("%q is attached to site %q by a resource in the state, and this plan takes it away there and attaches or keeps "+
+		"it with another resource or a new instance. The detach can end for good %s. "+
+		"For a renamed resource or a changed for_each key, add a `moved` block. For a second resource or an `import` block for the same "+
+		"attachment, drop the old one with `terraform state rm`. For a list with count, change to for_each, with a `moved` block "+
+		"from each index to its key. Don't use -replace or replace_triggered_by on it, and undo a taint with `terraform untaint`. "+
+		"For `terraform destroy`, add -refresh=false. If it really has to go and come back, take it out in one apply and add it "+
+		"in the next.", key, site, r.kind.endsWith)
 	if r.kind.typeName == "site_identity_provider" {
 		resp.Diagnostics.AddError("This plan would detach and attach the same identity provider", what)
 		return
@@ -920,7 +946,7 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 		addError(&resp.Diagnostics, "Could not read the attachment", unknownRuleFieldError(found.unknownRule))
 		return
 	}
-	seen(seenAttached, seenPlanned, r.runKey(v.org, v.site, v.key)) // a taint: planned as new, without its state
+	see(r.runKey(v.org, v.site, v.key), func(a *attachmentSeen) { a.held = true }) // a taint is planned as new, without its state
 	resp.Diagnostics.Append(r.setFromSite(ctx, &resp.State, found)...)
 	resp.Diagnostics.Append(r.setIdentity(ctx, resp.Identity, v.org, v.site, v.key)...)
 }
