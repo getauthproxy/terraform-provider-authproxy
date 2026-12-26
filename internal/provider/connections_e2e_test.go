@@ -462,3 +462,16 @@ resource "authproxy_connection_provider" "r" {
 }
 `, absent: []string{"client_secret_wo", "client_secret_wo_version", "confirm_invalidate"}, secrets: []string{"ds-s3cret"}})
 }
+
+// Deleted in the dashboard: made again, on Terraform 1.11 too (CI runs the tests named Outside there).
+func TestEndToEndConnectionsDeletedOutside(t *testing.T) {
+	h := newHarness(t)
+	dir := t.TempDir()
+	h.apply(dir, connectionConfig("  template = \"github\"")+destinationConfig("  datasets = [\"audit\"]\n  url_wo = \"https://siem.example.com/x\"")+identityBlock(presetIdentity))
+	h.deleteOutside("connection-providers", "accounts")
+	h.deleteOutside("export-destinations", "siem")
+	h.mustCall(http.MethodPost, h.path("service-accounts/ci/federated-identities/revoke"), map[string]any{"id": h.identities()[0].(map[string]any)["id"]})
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 2 || !strings.Contains(out, "Plan: 3 to add, 0 to change, 0 to destroy") {
+		t.Fatalf("(%d):\n%s", code, out)
+	}
+}

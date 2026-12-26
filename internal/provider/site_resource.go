@@ -977,7 +977,7 @@ func (r *siteResource) Read(ctx context.Context, req resource.ReadRequest, resp 
 			addError(&resp.Diagnostics, "Could not read the site", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 		return
 	}
 	if err == nil {

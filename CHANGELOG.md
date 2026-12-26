@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **An apply can now stop where it used to overwrite.** An update never undoes a change somebody made in AuthProxy after
+  Terraform's last refresh: it stops with "it changed meanwhile" and says what was written and what to do. Organization
+  entities and rule lists name the version they were read at (`expectedUpdatedAt`, `revision`); site settings, attachments
+  and rate-limit policies are read again right before the write and compared.
+
 ### Added
 
 - `authproxy_access_policy`: `rules.clients`, conditions on the app a request comes from (registered clients, websites).
@@ -22,17 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `authproxy_connection_provider`: the OAuth client through which people connect their own accounts; also as a data source.
 - Data source `authproxy_service_account_tokens` (names and end dates, never a value) and the guide "Rotate a service token".
 
-### Changed
-
-- An update never undoes a change somebody made in AuthProxy after Terraform's last refresh: it stops with "it changed
-  meanwhile" and says what was written and what to do. Organization entities and rule lists name the version
-  they were read at (`expectedUpdatedAt`, `revision`); site settings, attachments and rate-limit policies are read again
-  right before the write and compared.
-
 ### Fixed
 
+- On Terraform 1.11 and OpenTofu 1.11, something deleted outside Terraform failed the plan ("Missing Resource Identity After
+  Read") instead of being created again.
 - A policy's conditions, tool rules and other nested settings that come from a module's optional variable no longer fail
   `terraform validate`.
+- The access policy's page says how `emails` and `domains` combine: somebody in either one matches, and every other
+  condition must hold too. It read as if both had to match, and as if a group or a claim alone admitted nobody.
 - A site that moves to `web` and to a tunnel in one apply no longer fails when its old backend had a path.
 
 ## [0.2.0] - 2026-12-20

@@ -418,7 +418,7 @@ func (r *siteBackendAuthResource) Read(ctx context.Context, req resource.ReadReq
 		return
 	}
 	if view == nil {
-		resp.State.RemoveResource(ctx) // the site is gone, and its settings with it
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site}) // the site is gone, and its settings with it
 		return
 	}
 	state.fromView(*view)
@@ -544,7 +544,7 @@ func (r *siteCodeModeResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 	if view == nil {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site})
 		return
 	}
 	state.CodeMode = types.StringValue(view.CodeMode)

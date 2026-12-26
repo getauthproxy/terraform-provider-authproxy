@@ -664,7 +664,7 @@ func (r *siteGuardrailsResource) Read(ctx context.Context, req resource.ReadRequ
 		return
 	}
 	if !found || len(held.Guardrails) == 0 {
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "site": site, "mcp_server": server})
 		return
 	}
 	state.Guardrails = guardrailsFromView(held.Guardrails, state.Guardrails)

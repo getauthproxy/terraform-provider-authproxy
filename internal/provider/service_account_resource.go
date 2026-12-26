@@ -228,7 +228,7 @@ func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 			addError(&resp.Diagnostics, "Could not read the service account", orgErr)
 			return
 		}
-		resp.State.RemoveResource(ctx)
+		removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 		return
 	}
 	if err != nil {
