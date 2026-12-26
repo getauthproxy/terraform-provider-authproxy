@@ -2,12 +2,12 @@
 page_title: "authproxy_access_policy Resource - AuthProxy"
 subcategory: "Organization entities"
 description: |-
-  An organization access policy: one rule, allow (who gets in) or deny (who is refused, whatever any allow says), whose conditions must all hold (the values inside one condition are alternatives). Attach it to sites with authproxy_site_access_policy; a change applies to every site it is attached to.
+  An organization access policy: one rule, allow (who gets in) or deny (who is refused, whatever any allow says). emails and domains are alternatives (somebody in either one matches); every other condition given must hold too (the values inside one condition are alternatives). Attach it to sites with authproxy_site_access_policy; a change applies to every site it is attached to.
 ---
 
 # authproxy_access_policy (Resource)
 
-An organization access policy: one rule, `allow` (who gets in) or `deny` (who is refused, whatever any allow says), whose conditions must all hold (the values inside one condition are alternatives). Attach it to sites with `authproxy_site_access_policy`; a change applies to every site it is attached to.
+An organization access policy: one rule, `allow` (who gets in) or `deny` (who is refused, whatever any allow says). `emails` and `domains` are alternatives (somebody in either one matches); every other condition given must hold too (the values inside one condition are alternatives). Attach it to sites with `authproxy_site_access_policy`; a change applies to every site it is attached to.
 
 ## Example Usage
 
@@ -73,8 +73,9 @@ resource "authproxy_access_policy" "platform_team" {
 
 ## Behaviour
 
-One rule: `effect` (`allow`, the default, or `deny`) and `rules`, whose conditions must all hold (values inside one
-condition are alternatives). Deny wins over allow; the order of a site's policies never changes who gets in.
+One rule: `effect` (`allow`, the default, or `deny`) and `rules`. `emails` and `domains` are alternatives: the rule matches
+somebody in either one. Every other condition given must hold too (the values inside one condition are alternatives). For
+"these people *and* everybody of that group", write two policies. Deny wins over allow; the order of a site's policies never changes who gets in.
 
 - Conditions: `emails`, `domains` (lowercase; `*` alone admits every signed-in user), `require_identity_providers`
   (with Entra `tenants` for the built-in `microsoft`), `service_accounts`, `ip_ranges` and `countries` (`in` or
@@ -117,8 +118,8 @@ Optional:
 - `claim` (Attributes) A claim of one OIDC provider (or `hd` of the built-in `google`) equals, or contains, any of `values`. String values only in this version. (see [below for nested schema](#nestedatt--rules--claim))
 - `clients` (Attributes) The app a request comes from: any of these registered clients or websites. For `mcp` and `api` sites (a browser on a `web` site is no app, so an allow with it admits nobody there), and not together with `service_accounts`. A deny that names a website also refuses every app AuthProxy can't identify. (see [below for nested schema](#nestedatt--rules--clients))
 - `countries` (Attributes) Countries (ISO 3166-1 alpha-2, uppercase), from IP geolocation: a signal, not a boundary. Give `in` (only from) or `not_in` (not from), not both. (see [below for nested schema](#nestedatt--rules--countries))
-- `domains` (Set of String) Email domains (lowercase), or `*`.
-- `emails` (Set of String) Emails (lowercase). In an allow, empty emails and domains admit nobody; `*` alone admits every signed-in user.
+- `domains` (Set of String) Email domains (lowercase), or `*`: an alternative to `emails`, not a further condition.
+- `emails` (Set of String) Emails (lowercase): somebody in `emails` or in `domains` matches. An allow without either must name a group, a claim, GitHub organizations or teams, or service accounts. `*` alone matches every signed-in user.
 - `github` (Attributes) Members of any of these GitHub organizations or teams (`org/team-slug`), built-in GitHub sign-in only. (see [below for nested schema](#nestedatt--rules--github))
 - `groups` (Attributes) Members of any of these groups of one organization OIDC provider. (see [below for nested schema](#nestedatt--rules--groups))
 - `ip_ranges` (Attributes) Client IP ranges (CIDR or address). Give `in` (only from) or `not_in` (not from), not both. (see [below for nested schema](#nestedatt--rules--ip_ranges))
