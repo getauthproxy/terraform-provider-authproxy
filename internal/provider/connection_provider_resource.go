@@ -495,7 +495,7 @@ func (r *connectionProviderResource) Read(ctx context.Context, req resource.Read
 	err := r.data.client.Do(ctx, http.MethodGet, r.path(org, slug), nil, nil, &out)
 	if client.IsNotFound(err) {
 		if err = goneOrError(ctx, r.data.client, org, "connection-providers", err); err == nil {
-			resp.State.RemoveResource(ctx)
+			removeGone(ctx, resp, map[string]string{"organization": org, "slug": slug})
 			return
 		}
 	}
