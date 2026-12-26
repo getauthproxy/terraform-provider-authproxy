@@ -42,5 +42,30 @@ A service account can have several tokens. Both work during the change, so nothi
    authproxy service-accounts revoke-token --org acme --sa deploy --token-id <id>
    ```
 
+## Example: a pipeline
+
+A GitHub Actions job that calls an API behind AuthProxy with a token from the repository's secrets:
+
+```yaml
+jobs:
+  report:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          AUTHPROXY_TOKEN: ${{ "{{" }} secrets.AUTHPROXY_TOKEN {{ "}}" }}
+        run: curl --fail -H "Authorization: Bearer $AUTHPROXY_TOKEN" https://api-x7k9.on.authproxy.app/report
+```
+
+The rotation is steps 1 to 4 above, where step 2 is one command that asks for the new token and replaces the secret:
+
+```shell
+gh secret set AUTHPROXY_TOKEN --repo acme/reports
+```
+
+Jobs that already run go on with the old token, new ones start with the new one, and nothing fails in between: revoke the old
+token only when the last of the old jobs has ended. This same job needs no token at all with a workload identity.
+
+## In time
+
 Start early enough: the example above warns 14 days ahead, and AuthProxy emails its owners and admins 14 days and 1 day
 before a token ends. An ended token stays in the list, so the check goes on warning until you revoke it.
