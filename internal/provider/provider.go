@@ -157,5 +157,9 @@ func addError(diags *diag.Diagnostics, action string, err error) {
 		diags.AddError(authErr.Summary, authErr.Detail)
 		return
 	}
+	if isChanged(err) {
+		diags.AddError(action+": it changed meanwhile", changedDetail(err))
+		return
+	}
 	diags.AddError(action, err.Error())
 }

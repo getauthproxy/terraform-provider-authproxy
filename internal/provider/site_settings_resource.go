@@ -105,6 +105,24 @@ func (b *siteSettingBase) readSite(ctx context.Context, org, site string) (*site
 	return &out.Site, nil
 }
 
+// unchanged: reads the site right before an update and lets check compare it with the state (these settings have no
+// version in the API); false when the update must not go on (the error added).
+func (b *siteSettingBase) unchanged(ctx context.Context, diags *diag.Diagnostics, org, site string, check func(siteView) error) bool {
+	view, err := b.readSite(ctx, org, site)
+	switch {
+	case err != nil:
+	case view == nil:
+		err = fmt.Errorf("the site %q no longer exists: run `terraform plan` again", site)
+	default:
+		err = check(*view)
+	}
+	if err != nil {
+		addError(diags, "Could not update the site's "+b.what, err)
+		return false
+	}
+	return true
+}
+
 // write: the PATCH; the site's view it answers with.
 func (b *siteSettingBase) write(ctx context.Context, org, site string, body map[string]any) (siteView, error) {
 	var out siteEnvelopeFull
@@ -373,6 +391,15 @@ func (r *siteBackendAuthResource) Update(ctx context.Context, req resource.Updat
 	if resp.Diagnostics.HasError() {
 		return
 	}
+	if !r.unchanged(ctx, &resp.Diagnostics, plan.Organization.ValueString(), plan.Site.ValueString(), func(v siteView) error {
+		now := state
+		now.fromView(v)
+		return changedAttributes([]attributeValues{{"method", state.Method, now.Method, plan.Method},
+			{"header_name", state.HeaderName, now.HeaderName, plan.HeaderName},
+			{"token_exchange", state.TokenExchange, now.TokenExchange, plan.TokenExchange}})
+	}) {
+		return
+	}
 	r.apply(ctx, &plan, rotates(ctx, req.Private, plan, state), &resp.State, resp.Identity, &resp.Diagnostics, "Could not update the backend authentication")
 	if !resp.Diagnostics.HasError() && isKnown(plan.RotateVersion) {
 		resp.Diagnostics.Append(resp.Private.SetKey(ctx, noBaselineKey, nil)...) // the baseline is recorded now
@@ -491,8 +518,15 @@ func (r *siteCodeModeResource) Create(ctx context.Context, req resource.CreateRe
 }
 
 func (r *siteCodeModeResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan siteCodeModeModel
-	if resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...); resp.Diagnostics.HasError() {
+	var plan, state siteCodeModeModel
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	if !r.unchanged(ctx, &resp.Diagnostics, plan.Organization.ValueString(), plan.Site.ValueString(), func(v siteView) error {
+		return changedAttributes([]attributeValues{{"code_mode", state.CodeMode, types.StringValue(v.CodeMode), plan.CodeMode}})
+	}) {
 		return
 	}
 	r.apply(ctx, &plan, &resp.State, resp.Identity, &resp.Diagnostics, "Could not update Code Mode")

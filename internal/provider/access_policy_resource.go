@@ -96,6 +96,7 @@ type policyGitHubModel struct {
 type accessPolicyView struct {
 	ID          string  `json:"id"`
 	Slug        string  `json:"slug"`
+	UpdatedAt   *string `json:"updatedAt"`
 	Name        string  `json:"name"`
 	Description *string `json:"description"`
 	Effect      string  `json:"effect"`
@@ -563,6 +564,7 @@ func (r *accessPolicyResource) Create(ctx context.Context, req resource.CreateRe
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.AccessPolicy.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.AccessPolicy.Slug))...)
 }
 
@@ -591,6 +593,7 @@ func (r *accessPolicyResource) Read(ctx context.Context, req resource.ReadReques
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.AccessPolicy.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
@@ -602,7 +605,12 @@ func (r *accessPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
 	var out accessPolicyEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, plan.updateBody(), &out); err != nil {
+	body := plan.updateBody()
+	if err := expectVersion(ctx, req.Private, body); err != nil {
+		addError(&resp.Diagnostics, "Could not update the access policy", err)
+		return
+	}
+	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the access policy", err)
 		return
 	}
@@ -611,6 +619,7 @@ func (r *accessPolicyResource) Update(ctx context.Context, req resource.UpdateRe
 		return
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.AccessPolicy.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 

@@ -50,7 +50,7 @@ func (s *fakeSite) view(servers map[string]*fakeMCPServer, old bool) map[string]
 		// `enabled` is the effective switch (the server's AND the attachment's), `attachmentEnabled` the attachment's.
 		on := a.enabled && (servers[a.slug] == nil || servers[a.slug].enabled)
 		attached = append(attached, map[string]any{"slug": a.slug, "name": a.slug, "namespace": a.namespace, "enabled": on,
-			"identityHeaders": false, "signedJwt": false, "toolRules": a.toolRules, "attachmentEnabled": a.enabled,
+			"identityHeaders": false, "signedJwt": false, "toolRules": a.toolRules, "toolRulesRevision": fakeRevision(a.toolRules), "attachmentEnabled": a.enabled,
 			"toolFilterOverride": a.filter, "requiredScopeOverride": a.scope})
 		if old {
 			m := attached[len(attached)-1].(map[string]any)
@@ -76,6 +76,7 @@ func (s *fakeSite) view(servers map[string]*fakeMCPServer, old bool) map[string]
 	for k, x := range s.settings {
 		v[k] = x
 	}
+	v["pathRulesRevision"] = fakeRevision(s.settings["pathRules"])
 	return v
 }
 
@@ -295,6 +296,10 @@ func (f *fakeAPI) sites(w http.ResponseWriter, r *http.Request, parts []string, 
 		}
 		if current == nil {
 			refuse(404, "not_found", fmt.Sprintf("MCP server %q is not attached to this site", str("mcpServer")))
+			return
+		}
+		if staleRevision(body, current.toolRules) {
+			refuse(409, "tool_rules_changed_concurrently", "The rules of this server changed while this edit was being saved.")
 			return
 		}
 		rules := asList(body["toolRules"])
@@ -589,6 +594,10 @@ func (f *fakeAPI) siteSetting(s *fakeSite, action string, body map[string]any, r
 		}
 	case "path-rules":
 		// path-rules.ts applyPathRulesUpdate + access-rules normalizePathRulesInput (the view: policies as slug + name).
+		if staleRevision(body, set["pathRules"]) {
+			refuse(409, "changed_concurrently", "Somebody changed this since you read it.")
+			return true
+		}
 		rules, _ := body["rules"].([]any)
 		if len(rules) > 0 && s.siteType == "mcp" {
 			refuse(400, "path_rules_unsupported", "Path rules are for web and api sites.")

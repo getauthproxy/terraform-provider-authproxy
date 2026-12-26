@@ -145,6 +145,7 @@ type exchangeTargetView struct {
 type mcpServerView struct {
 	ID          string  `json:"id"`
 	Slug        string  `json:"slug"`
+	UpdatedAt   *string `json:"updatedAt"`
 	Name        string  `json:"name"`
 	Description *string `json:"description"`
 	Kind        string  `json:"kind"`
@@ -892,6 +893,7 @@ func (r *mcpServerResource) Create(ctx context.Context, req resource.CreateReque
 		plan.SpecDocument = doc
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.MCPServer.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.MCPServer.Slug))...)
 }
 
@@ -920,6 +922,7 @@ func (r *mcpServerResource) Read(ctx context.Context, req resource.ReadRequest, 
 	state.fromView(org, out.MCPServer)
 	state.TokenWOVersion = version
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.MCPServer.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
@@ -942,6 +945,10 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 		return
 	}
 	var out mcpServerEnvelope
+	if err := expectVersion(ctx, req.Private, body); err != nil {
+		addError(&resp.Diagnostics, "Could not update the MCP server", err)
+		return
+	}
 	if err := r.data.client.Do(ctx, http.MethodPatch, r.path(org, slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the MCP server", err)
 		return
@@ -953,6 +960,7 @@ func (r *mcpServerResource) Update(ctx context.Context, req resource.UpdateReque
 		plan.SpecDocument = doc
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.MCPServer.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 

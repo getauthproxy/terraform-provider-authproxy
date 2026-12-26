@@ -47,6 +47,7 @@ type serviceAccountModel struct {
 type serviceAccountView struct {
 	ID              string  `json:"id"`
 	Slug            string  `json:"slug"`
+	UpdatedAt       *string `json:"updatedAt"`
 	Name            string  `json:"name"`
 	Description     *string `json:"description"`
 	Scopes          string  `json:"scopes"`
@@ -209,6 +210,7 @@ func (r *serviceAccountResource) Create(ctx context.Context, req resource.Create
 	}
 	plan.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.ServiceAccount.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.ServiceAccount.Slug))...)
 }
 
@@ -235,23 +237,42 @@ func (r *serviceAccountResource) Read(ctx context.Context, req resource.ReadRequ
 	}
 	state.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &state)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.ServiceAccount.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, out.ServiceAccount.Slug))...)
 }
 
 func (r *serviceAccountResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var plan serviceAccountModel
+	var plan, state serviceAccountModel
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 	org, slug := plan.Organization.ValueString(), plan.Slug.ValueString()
 	var out serviceAccountEnvelope
-	if err := r.data.client.Do(ctx, http.MethodPatch, client.Path("api", org, "service-accounts", slug), nil, plan.updateBody(), &out); err != nil {
+	body := plan.updateBody()
+	// The rate-limit policy is kept apart from the account: a change of it may not move the version, so it is compared here.
+	err := expectVersion(ctx, req.Private, body)
+	if err == nil {
+		err = r.data.client.Do(ctx, http.MethodGet, client.Path("api", org, "service-accounts", slug), nil, nil, &out)
+	}
+	if err == nil {
+		now := state
+		now.fromView(org, out.ServiceAccount)
+		err = changedAttributes([]attributeValues{{"rate_limit_policy", state.RateLimitPolicy, now.RateLimitPolicy, plan.RateLimitPolicy}})
+	}
+	if err != nil {
+		addError(&resp.Diagnostics, "Could not update the service account", err)
+		return
+	}
+	out = serviceAccountEnvelope{}
+	if err := r.data.client.Do(ctx, http.MethodPatch, client.Path("api", org, "service-accounts", slug), nil, body, &out); err != nil {
 		addError(&resp.Diagnostics, "Could not update the service account", err)
 		return
 	}
 	plan.fromView(org, out.ServiceAccount)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	resp.Diagnostics.Append(keepVersion(ctx, resp.Private, out.ServiceAccount.UpdatedAt)...)
 	resp.Diagnostics.Append(resp.Identity.Set(ctx, entityIdentity(org, slug))...)
 }
 
