@@ -259,6 +259,17 @@ func (r *identityProviderResource) ModifyPlan(ctx context.Context, req resource.
 	if !planned.IsUnknown() && !planned.IsNull() && planned.ValueString() != current.ValueString() {
 		resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, path.Root("redirect_uri"), types.StringUnknown())...)
 	}
+	// Another issuer, client or subject claim is another set of people to AuthProxy: it can end every sign-in made with this one.
+	for _, name := range []string{"issuer", "client_id", "sub_claim"} {
+		var next, now types.String
+		resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, path.Root(name), &next)...)
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, path.Root(name), &now)...)
+		if next.Equal(now) || (name == "issuer" && !next.IsUnknown() && sameIssuer(next.ValueString(), now.ValueString())) {
+			continue
+		}
+		resp.Diagnostics.AddAttributeWarning(path.Root(name), "People may have to sign in again",
+			"A change of "+name+" can end for good the sessions and tokens of everyone who signed in with this provider, on every site it is attached to.")
+	}
 	// A new issuer sends client_secret_wo with it (AuthProxy refuses a new issuer without the secret), even when its
 	// version didn't change: say so, so a secret entered for the old IdP isn't sent to the new one unnoticed.
 	var plannedIssuer, currentIssuer types.String

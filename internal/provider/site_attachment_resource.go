@@ -56,12 +56,13 @@ type attachmentKind struct {
 	policy    bool   // a rate-limit policy slug, re-attached in place (the scope / tool names the attachment)
 	mcp       bool   // namespace, enabled and the per-site overrides of sites_attach_mcp_server
 	summary   string
+	endsWith  string // what a detach ends for good, for the kinds where attaching again doesn't bring it back
 }
 
 var attachmentKinds = []attachmentKind{
 	{typeName: "site_identity_provider", segment: "identity-providers", keyAttr: "identity_provider", keyInput: "identityProvider",
 		keyRule: slugValue(), keyDoc: "The identity provider's slug: a built-in (`google`, `github`, `microsoft`) or the organization's own.",
-		siteField: "identityProviders",
+		siteField: "identityProviders", endsWith: "the sessions and tokens of everyone who signed in with it there",
 		summary: "Offers an identity provider on a site's sign-in page. A web site keeps at least one: detaching the last one is " +
 			"refused by AuthProxy, so destroying it only removes it from state (with a warning) and it stays until the site goes. " +
 			"A new site already has the built-ins it was created with: attaching one of those adopts it."},
@@ -70,13 +71,13 @@ var attachmentKinds = []attachmentKind{
 		summary: "Attaches an access policy to a site. A matching allow policy admits, a matching deny policy refuses, and deny wins; " +
 			"with no allow policy attached, nobody gets in."},
 	{typeName: "site_service_account", segment: "service-accounts", keyAttr: "service_account", keyInput: "serviceAccount",
-		keyRule: slugValue(), keyDoc: "The service account's slug.", siteField: "serviceAccounts",
+		keyRule: slugValue(), keyDoc: "The service account's slug.", siteField: "serviceAccounts", endsWith: "the tokens it got there by token exchange",
 		summary: "Lets a service account's tokens work on an MCP or API site. Detaching it revokes the tokens it got there by token exchange."},
 	{typeName: "site_mcp_server", segment: "mcp-servers", keyAttr: "mcp_server", keyInput: "mcpServer",
 		keyRule: slugValue(), keyDoc: "The MCP server's (or REST API's) slug.", siteField: "mcpServers", mcp: true,
 		summary: "Federates an MCP server or REST API on an MCP site, under a namespace, with optional per-site overrides."},
 	{typeName: "site_registered_client", segment: "registered-clients", keyAttr: "registered_client", keyInput: "registeredClient",
-		keyRule: slugValue(), keyDoc: "The registered client's slug.", siteField: "registeredClients",
+		keyRule: slugValue(), keyDoc: "The registered client's slug.", siteField: "registeredClients", endsWith: "its tokens there",
 		summary: "Lets a registered OAuth client get tokens on an MCP or API site. Detaching it revokes its tokens there."},
 	{typeName: "site_rate_limit_policy", segment: "rate-limit-policies", keyAttr: "scope", keyInput: "scope",
 		keyRule: oneOf("caller", "site"), keyDoc: "`caller` (each caller's own bucket) or `site` (the site's total bearer traffic). One policy per scope.",
@@ -335,6 +336,9 @@ func (r *siteAttachmentResource) ModifyPlan(ctx context.Context, req resource.Mo
 			}
 		}
 	}
+	if r.kind.endsWith != "" && !resp.Diagnostics.HasError() {
+		r.planDetachToAttach(ctx, req, resp)
+	}
 	if r.kind.typeName != "site_identity_provider" || req.State.Raw.IsNull() || req.Plan.Raw.IsNull() {
 		return
 	}
@@ -349,7 +353,8 @@ func (r *siteAttachmentResource) ModifyPlan(ctx context.Context, req resource.Mo
 		resp.Diagnostics.AddWarning("Replacing a site's identity provider",
 			fmt.Sprintf("If %q is the only identity provider of web site %q, AuthProxy refuses to detach it before another "+
 				"one is attached: it stays on the site, beside the new one. Add `lifecycle { create_before_destroy = true }` "+
-				"to this resource to attach the new provider first.", oldKey.ValueString(), oldSite.ValueString()))
+				"to this resource to attach the new provider first. People who signed in with it there may have to sign in again, "+
+				"also when a value known only after the apply turns out to be the same.", oldKey.ValueString(), oldSite.ValueString()))
 	}
 }
 
@@ -402,6 +407,59 @@ func (r *siteAttachmentResource) keptGuardrails(v attachmentValues) []map[string
 	kept, _ := guardrailsKept.LoadAndDelete(v.org + "/" + v.site + "/" + v.key)
 	list, _ := kept.([]map[string]any)
 	return list
+}
+
+// seenAttached, seenPlanned: the attachments this provider process found in the state, and those it was asked to create. A plan
+// with both for one key would detach and attach the same thing (a resource renamed without a `moved` block, `-replace`, a
+// taint, a shifted `count`), in an order that Terraform chooses. Planning runs in one process, in any order.
+var (
+	seenMu       sync.Mutex
+	seenAttached = map[string]bool{}
+	seenPlanned  = map[string]bool{}
+)
+
+// seen records one side and says whether the other one was there already.
+func seen(mine, other map[string]bool, key string) bool {
+	seenMu.Lock()
+	defer seenMu.Unlock()
+	mine[key] = true
+	return other[key]
+}
+
+// planDetachToAttach: refuses a plan that detaches an identity provider only to attach it again, which ends for good what people
+// signed in to with it; for a service account or a registered client, whose tokens end, it warns.
+func (r *siteAttachmentResource) planDetachToAttach(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	creating, destroying := req.State.Raw.IsNull(), req.Plan.Raw.IsNull()
+	var src getter = resp.Plan
+	if !creating {
+		src = req.State
+	}
+	var org, site, key types.String
+	resp.Diagnostics.Append(src.GetAttribute(ctx, path.Root("organization"), &org)...)
+	resp.Diagnostics.Append(src.GetAttribute(ctx, path.Root("site"), &site)...)
+	resp.Diagnostics.Append(src.GetAttribute(ctx, path.Root(r.kind.keyAttr), &key)...)
+	if !known(org) || !known(site) || !known(key) {
+		return
+	}
+	k := r.runKey(org.ValueString(), site.ValueString(), key.ValueString())
+	both := false
+	if creating {
+		both = seen(seenPlanned, seenAttached, k)
+	} else {
+		both = seen(seenAttached, seenPlanned, k)
+	}
+	if !both || (!creating && !destroying) {
+		return
+	}
+	what := fmt.Sprintf("%q is attached to site %q in the state, and this plan attaches it again as another resource or a new instance. "+
+		"Detaching it in between ends %s. Nothing about the attachment needs it. For a renamed resource or a changed count or "+
+		"for_each key, add a `moved` block (or use `terraform state mv`); don't use -replace on it, and undo a taint with "+
+		"`terraform untaint`.", key.ValueString(), site.ValueString(), r.kind.endsWith)
+	if r.kind.typeName == "site_identity_provider" {
+		resp.Diagnostics.AddError("This plan would detach and attach the same identity provider", what)
+		return
+	}
+	resp.Diagnostics.AddWarning("This plan detaches and attaches the same thing", what)
 }
 
 const errTooOld = "The site view has no attachmentEnabled for MCP servers: the AuthProxy dashboard is older than this provider " +
@@ -862,6 +920,7 @@ func (r *siteAttachmentResource) Read(ctx context.Context, req resource.ReadRequ
 		addError(&resp.Diagnostics, "Could not read the attachment", unknownRuleFieldError(found.unknownRule))
 		return
 	}
+	seen(seenAttached, seenPlanned, r.runKey(v.org, v.site, v.key)) // a taint: planned as new, without its state
 	resp.Diagnostics.Append(r.setFromSite(ctx, &resp.State, found)...)
 	resp.Diagnostics.Append(r.setIdentity(ctx, resp.Identity, v.org, v.site, v.key)...)
 }

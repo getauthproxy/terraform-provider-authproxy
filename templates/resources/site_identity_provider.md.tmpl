@@ -25,8 +25,9 @@ description: |-
 - A web site keeps at least one identity provider: destroying the last one removes it from state with a warning and it
   stays on the site. To replace a site's only provider, use `lifecycle { create_before_destroy = true }`, or the old one
   stays beside the new one.
-- `-replace` (or a taint) with `create_before_destroy`: a built-in identity provider is adopted by the new instance and
-  stays (the old instance doesn't detach what its replacement holds).
+- **Detaching a provider can end for good the sessions and tokens of everyone who signed in with it on that site.** A plan
+  that would detach one only to attach it again is refused: a renamed resource or a changed `count` or `for_each` key needs
+  a `moved` block, and `-replace` is never needed here.
 
 {{ .SchemaMarkdown | trimspace }}
 

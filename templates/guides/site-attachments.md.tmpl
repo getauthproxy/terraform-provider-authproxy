@@ -24,9 +24,12 @@ description: |-
 - A web site keeps at least one identity provider: destroying the last one removes it from state with a warning and it
   stays on the site. To replace a site's only provider, use `lifecycle { create_before_destroy = true }`, or the old one
   stays beside the new one.
-- `-replace` (or a taint) of an attachment that has `create_before_destroy`: the new instance attaches the same key
-  before the old one is destroyed. A built-in identity provider is adopted and stays (the old instance doesn't detach
-  what its replacement holds); anything else fails as "Already attached": replace it without `create_before_destroy`.
+- **Detaching an identity provider can end for good the sessions and tokens of everyone who signed in with it on that site.**
+  So a plan that would detach one only to attach it again is refused. Renaming the resource, or changing its `count` or
+  `for_each` key, needs a `moved` block (then nothing is sent); `-replace` is never needed on an attachment, and
+  `terraform untaint` undoes a taint. Prefer `for_each` over `count`: with `count`, taking one out shifts the others.
+- `-replace` (or a taint) of another attachment that has `create_before_destroy` fails as "Already attached": replace it
+  without `create_before_destroy`.
 - The provider attaches and detaches one at a time per site. The lock is per provider process: two provider aliases on
   one organization don't share it (AuthProxy is race-safe anyway).
 - Permissions: every attach and detach needs `dashboard:write` and the `sites:edit` permission (owners, admins,
