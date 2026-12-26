@@ -59,12 +59,13 @@ resource "authproxy_site_tool_rate_limit_policy" "wiki" {
   - Renamed the resource, or changed its `for_each` key: add a `moved` block. Nothing is sent then.
   - A list with `count`, where taking one out shifts the others: change to `for_each`, with a `moved` block from each index to
     its key.
-  - `-replace` and `replace_triggered_by` are never needed on an attachment; `terraform untaint` undoes a taint.
+  - Don't use `-replace` or `replace_triggered_by` on an attachment; `terraform untaint` undoes a taint. After replacing a whole
+    site, apply once more: the new site starts with its default identity providers, and the second apply attaches the others.
   - `terraform destroy` after such a change: add `-refresh=false`.
 
-  Terraform doesn't show the provider every case. These still detach and attach: a renamed resource that also moves to another
-  provider alias, a tainted one with `-refresh=false`, and a provider's slug that is known only during the apply (write
-  `slug` out). Look for "destroyed" next to an identity provider in the plan.
+  Terraform doesn't show the provider every case. These still detach and attach: resources on different provider aliases, a
+  plan with `-target` that leaves the other resource out, a taint with `-refresh=false`, and a provider's slug that is known
+  only during the apply (write `slug` out). Look for "destroyed" next to an identity provider in the plan.
 - `-replace` (or a taint) of another attachment that has `create_before_destroy` fails as "Already attached": replace it
   without `create_before_destroy`.
 - The provider attaches and detaches one at a time per site. The lock is per provider process: two provider aliases on
