@@ -55,6 +55,9 @@ var entityDataSourceKinds = []entityDataSourceKind{
 	// spec_document: AuthProxy never returns an inline spec (the resource keeps the configured one).
 	{newResource: newMCPServerResource, noun: "MCP server", dropped: []string{"spec_document"}},
 	{newResource: newRegisteredClientResource, noun: "registered client"},
+	{newResource: newExportDestinationResource, noun: "export destination"},
+	// confirm_invalidate: consent to a change, not something AuthProxy holds.
+	{newResource: newConnectionProviderResource, noun: "connection provider", dropped: []string{"confirm_invalidate"}},
 }
 
 func entityDataSources() []func() datasource.DataSource {

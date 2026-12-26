@@ -66,7 +66,7 @@ Import by id, `<organization>/<slug>`:
 terraform import authproxy_registered_client.cli acme/acme-cli
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {

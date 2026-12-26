@@ -120,7 +120,8 @@ const hiddenOrgSlug = "tf-contract-no-such-org"
 // managedCollections: the collections this provider has resources for. Contract mode refuses to start on an
 // organization that already holds any of their entities (built-ins aside): its cleanup deletes what the provider
 // created, so it must never share an organization with real data.
-var managedCollections = []string{"service-accounts", "identity-providers", "access-policies", "rate-limit-policies", "mcp-servers", "registered-clients"}
+var managedCollections = []string{"service-accounts", "identity-providers", "access-policies", "rate-limit-policies", "mcp-servers", "registered-clients",
+	"export-destinations", "connection-providers"}
 
 // contractURL checks AUTHPROXY_CONTRACT_URL: a loopback http(s) URL only (the harness acts as an owner there).
 func contractURL(base string) (*url.URL, error) {
@@ -389,6 +390,18 @@ func (h *harness) indentState(dir string) {
 	if json.Indent(&out, raw, "", "  ") == nil && out.Len() > 0 {
 		must(h.t, os.WriteFile(file, out.Bytes(), 0o600))
 	}
+}
+
+// importsByIdentity: whether an import block takes an identity here (Terraform 1.12 and OpenTofu 1.12 on).
+func (h *harness) importsByIdentity() bool {
+	h.t.Helper()
+	out, err := exec.Command(h.tfPath, "version", "-json").Output()
+	must(h.t, err)
+	var v struct {
+		Version string `json:"terraform_version"`
+	}
+	must(h.t, json.Unmarshal(out, &v))
+	return !strings.HasPrefix(v.Version, "1.11.")
 }
 
 func (h *harness) apply(dir, config string) string {

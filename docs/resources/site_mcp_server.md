@@ -117,7 +117,7 @@ Import by id, `<organization>/<site>/<mcp_server>`:
 terraform import 'authproxy_site_mcp_server.wiki' 'acme/agents/wiki'
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {

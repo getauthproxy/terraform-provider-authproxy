@@ -209,6 +209,9 @@ func TestEndToEndIdentityProviderImportRefusesBuiltIns(t *testing.T) {
   identity = { organization = "` + h.org + `", slug = "github" }
 }`,
 	} {
+		if strings.Contains(block, "identity =") && !h.importsByIdentity() {
+			continue
+		}
 		dir := t.TempDir()
 		writeConfig(t, dir, strings.Replace(idpConfig("", "s", 0), `slug             = "okta"`, ``, 1)+block)
 		code, out := h.tf(dir, "plan", "-input=false")

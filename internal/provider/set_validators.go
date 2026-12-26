@@ -72,3 +72,43 @@ func (e eachString) ValidateList(ctx context.Context, req validator.ListRequest,
 	resp.Diagnostics.Append(req.ConfigValue.ElementsAs(ctx, &vals, false)...)
 	e.check(vals, func(m string) { resp.Diagnostics.AddAttributeError(req.Path, "Invalid value", m) })
 }
+
+// eachMapValue checks every value of a map of strings with a stringRule, and every key with another one when given.
+type eachMapValue struct {
+	rule stringRule
+	key  stringRule
+	max  int // most elements
+}
+
+var _ validator.Map = eachMapValue{}
+
+func (e eachMapValue) Description(ctx context.Context) string {
+	return "each value: " + e.rule.Description(ctx)
+}
+func (e eachMapValue) MarkdownDescription(ctx context.Context) string { return e.Description(ctx) }
+
+func (e eachMapValue) ValidateMap(_ context.Context, req validator.MapRequest, resp *validator.MapResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	bad := func(m string) { resp.Diagnostics.AddAttributeError(req.Path, "Invalid value", m) }
+	if n := len(req.ConfigValue.Elements()); n > e.max {
+		bad(fmt.Sprintf("has %d elements; %d at most", n, e.max))
+	}
+	for k, x := range req.ConfigValue.Elements() {
+		if e.key.check != nil {
+			if msg := e.key.check(k); msg != "" {
+				bad(fmt.Sprintf("%q %s", k, msg))
+			}
+		}
+		v, ok := x.(types.String)
+		if !ok || v.IsUnknown() {
+			continue
+		}
+		if v.IsNull() {
+			bad(fmt.Sprintf("%q has a null value", k))
+		} else if msg := e.rule.check(v.ValueString()); msg != "" {
+			bad(fmt.Sprintf("%q: %s", k, msg))
+		}
+	}
+}

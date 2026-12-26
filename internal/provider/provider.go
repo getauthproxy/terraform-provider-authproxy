@@ -143,12 +143,13 @@ func (p *authproxyProvider) Configure(ctx context.Context, req provider.Configur
 
 func (p *authproxyProvider) Resources(context.Context) []func() resource.Resource {
 	return append([]func() resource.Resource{newServiceAccountResource, newIdentityProviderResource, newAccessPolicyResource, newRateLimitPolicyResource, newMCPServerResource, newRegisteredClientResource, newSiteResource,
+		newWorkloadIdentityResource, newExportDestinationResource, newConnectionProviderResource,
 		newSiteBackendAuthResource, newSiteCodeModeResource, newSiteBrandingResource, newSiteSignInPageResource, newSiteEventWebhooksResource,
 		newSiteGuardrailsResource, newSiteCustomDomainResource, newSiteDomainActivationResource}, attachmentResources()...)
 }
 
 func (p *authproxyProvider) DataSources(context.Context) []func() datasource.DataSource {
-	return append([]func() datasource.DataSource{newOrganizationDataSource, newWorkloadPresetsDataSource}, entityDataSources()...)
+	return append([]func() datasource.DataSource{newOrganizationDataSource, newWorkloadPresetsDataSource, newServiceAccountTokensDataSource}, entityDataSources()...)
 }
 
 // addError turns a sign-in or API error into a diagnostic.

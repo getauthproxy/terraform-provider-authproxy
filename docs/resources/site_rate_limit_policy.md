@@ -79,7 +79,7 @@ Import by id, `<organization>/<site>/<scope>`:
 terraform import 'authproxy_site_rate_limit_policy.caller' 'acme/internal-api/caller'
 ```
 
-Or with an `import` block and the resource identity (Terraform 1.12 or later):
+Or with an `import` block and the resource identity (Terraform or OpenTofu 1.12 or later):
 
 ```terraform
 import {

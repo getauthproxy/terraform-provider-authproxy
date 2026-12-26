@@ -46,7 +46,8 @@ provider "authproxy" {
 }
 ```
 
-Terraform 1.11 or later.
+Terraform or OpenTofu 1.11 or later: the tests run on the oldest and the newest of both. (Terraform 1.11.0
+itself fails on a variable that is both `sensitive` and `ephemeral`; 1.11.1 fixed it.)
 
 At configure time the provider reads AuthProxy's operation index (`GET /api/_manifest?index=true`): when AuthProxy
 lacks an operation this provider version calls, the plan stops before anything is read or written, naming the

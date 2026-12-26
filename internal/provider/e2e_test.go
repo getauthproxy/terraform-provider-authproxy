@@ -89,7 +89,7 @@ import {
   identity = { organization = "`+h.org+`", slug = "ci" }
 }
 `)
-	if code, out := h.tf(third, "plan", "-input=false"); code != 0 || !strings.Contains(out, "1 to import, 0 to add, 0 to change, 0 to destroy") {
+	if code, out := h.tf(third, "plan", "-input=false"); h.importsByIdentity() && (code != 0 || !strings.Contains(out, "1 to import, 0 to add, 0 to change, 0 to destroy")) {
 		t.Fatalf("import by identity (%d):\n%s", code, out)
 	}
 

@@ -20,12 +20,14 @@ import (
 // fakeVersioned: the collections whose update takes expectedUpdatedAt, and the refusal's code (rate-limit policies have an
 // updatedAt, but their update takes no version: an unknown field, as unknown-fields.ts answers).
 var fakeVersioned = map[string]struct{ envelope, code string }{
-	"access-policies":     {"accessPolicy", "policy_changed_concurrently"},
-	"identity-providers":  {"identityProvider", "changed_concurrently"},
-	"service-accounts":    {"serviceAccount", "changed_concurrently"},
-	"mcp-servers":         {"mcpServer", "changed_concurrently"},
-	"registered-clients":  {"registeredClient", "changed_concurrently"},
-	"rate-limit-policies": {"rateLimitPolicy", ""},
+	"access-policies":      {"accessPolicy", "policy_changed_concurrently"},
+	"identity-providers":   {"identityProvider", "changed_concurrently"},
+	"service-accounts":     {"serviceAccount", "changed_concurrently"},
+	"mcp-servers":          {"mcpServer", "changed_concurrently"},
+	"registered-clients":   {"registeredClient", "changed_concurrently"},
+	"rate-limit-policies":  {"rateLimitPolicy", ""},
+	"export-destinations":  {"exportDestination", "changed_concurrently"},
+	"connection-providers": {"connectionProvider", "changed_concurrently"},
 }
 
 func (f *fakeAPI) ServeHTTP(w http.ResponseWriter, r *http.Request) {
