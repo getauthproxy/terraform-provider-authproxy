@@ -102,6 +102,8 @@ var notSecret = map[string]bool{
 	"identity_provider.token_exchange":                    true, // settings; its secret is exchange_client_secret_wo
 	"identity_provider.token_exchange.retain_user_tokens": true, // a switch
 	"identity_provider.token_exchange.token_endpoint":     true, // a URL
+	"connection_provider.token_endpoint":                  true, // a URL
+	"connection_provider.secret_configured":               true, // whether there is one
 }
 
 // A data source never exposes what its resource keeps out of state (ADR-067 §16 #11, condition a): no attribute of any

@@ -25,7 +25,11 @@ type fakeAPI struct {
 	siteMap  map[string]*fakeSite      // sites (made by the tests through the API): slug → site
 	// inUse: deletes of these slugs answer 409 in_use (still attached to a site).
 	inUse map[string]bool
-	seq   int // a counter for the ids the fake mints
+	// destinations, connProviders: export destinations and connection providers, slug → view. connected: providers someone
+	// connected an account through.
+	destinations, connProviders map[string]map[string]any
+	connected                   map[string]bool
+	seq                         int // a counter for the ids the fake mints
 	// oldSiteViews: site views as a dashboard before 2026-12-19 answered them (no attachmentEnabled).
 	oldSiteViews bool
 	// exchangeUsers: identity providers whose users' tokens something exchanges (retainUserTokens can't go off).
@@ -55,7 +59,7 @@ type fakeAPI struct {
 }
 
 func newFakeAPI(org string) *fakeAPI {
-	return &fakeAPI{org: org, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, servers: map[string]*fakeMCPServer{}, clients: map[string]map[string]any{}, siteMap: map[string]*fakeSite{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}, versions: map[string]int{}}
+	return &fakeAPI{org: org, destinations: map[string]map[string]any{}, connProviders: map[string]map[string]any{}, connected: map[string]bool{}, accounts: map[string]map[string]any{}, idps: map[string]map[string]any{}, policies: map[string]map[string]any{}, limits: map[string]map[string]any{}, servers: map[string]*fakeMCPServer{}, clients: map[string]map[string]any{}, siteMap: map[string]*fakeSite{}, inUse: map[string]bool{}, exchangeUsers: map[string]bool{}, versions: map[string]int{}}
 }
 
 func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
@@ -126,6 +130,9 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 		f.identityProviders(w, r, parts, body)
 		return
 	}
+	if len(parts) >= 3 && parts[0] == "api" && parts[1] == f.org && f.connections(w, r, parts, body) {
+		return
+	}
 	if len(parts) < 3 || parts[0] != "api" || parts[1] != f.org || parts[2] != "service-accounts" {
 		w.WriteHeader(404)
 		_, _ = io.WriteString(w, `{"message":"Organization not found","code":"not_found"}`)
@@ -148,7 +155,7 @@ func (f *fakeAPI) serve(w http.ResponseWriter, r *http.Request) {
 			slug = strings.ToLower(strings.ReplaceAll(body["name"].(string), " ", "-"))
 		}
 		view := map[string]any{"id": "sa_" + slug, "slug": slug, "name": body["name"], "description": nil,
-			"scopes": body["scopes"], "rateLimitPolicy": nil, "tokens": []any{}}
+			"scopes": body["scopes"], "rateLimitPolicy": nil, "tokens": []any{}, "federatedCredentials": []any{}}
 		if d, ok := body["description"].(string); ok && d != "" {
 			view["description"] = d
 		}

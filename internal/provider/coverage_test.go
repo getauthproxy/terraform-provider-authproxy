@@ -17,11 +17,7 @@ import (
 )
 
 // notYet: x-resources types the provider doesn't implement yet (ADR-067 §16). Remove an entry with the PR that adds it.
-var notYet = map[string]string{
-	"export_destination":                "the next pull requests",
-	"connection_provider":               "the next pull requests",
-	"service_account_workload_identity": "the next pull requests",
-}
+var notYet = map[string]string{}
 
 // siteWrites: what authproxy_site does with each of the site's x-resources updates: the URL segment it writes, or why
 // not (yet). A new sites_update_* in the registry fails TestSiteWritesCoverTheRegistry until it is placed here.
