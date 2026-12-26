@@ -484,7 +484,8 @@ func TestEndToEndSiteMCPServerAttachment(t *testing.T) {
 
 	// Overrides changed outside Terraform: drift shows.
 	h.mustCall(http.MethodPost, h.path("sites/"+site+"/mcp-servers/attach"), map[string]any{"mcpServer": "tf-att-wiki", "requiredScopeOverride": "mcp:wiki"})
-	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 2 || !strings.Contains(flat(out), `required_scope_override = "mcp:wiki" -> ""`) {
+	// (OpenTofu prints an empty text as null.)
+	if code, out := h.tf(dir, "plan", "-detailed-exitcode", "-input=false"); code != 2 || !strings.Contains(flat(out), `required_scope_override = "mcp:wiki" -> `) {
 		t.Fatalf("drift (%d):\n%s", code, out)
 	}
 
