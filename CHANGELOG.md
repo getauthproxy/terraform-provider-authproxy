@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
 ### Changed
 
 - **An apply can now stop where it used to overwrite.** An update never undoes a change somebody made in AuthProxy after
@@ -107,6 +109,7 @@ First release.
   policies this version can't express are refused, never rewritten.
 - GET, PATCH and DELETE are retried on 429 and 503 (Retry-After honoured, three times at most); POST never is.
 
-[Unreleased]: https://github.com/getauthproxy/terraform-provider-authproxy/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/getauthproxy/terraform-provider-authproxy/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/getauthproxy/terraform-provider-authproxy/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/getauthproxy/terraform-provider-authproxy/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/getauthproxy/terraform-provider-authproxy/releases/tag/v0.1.0
