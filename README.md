@@ -3,7 +3,7 @@
 Manage [AuthProxy](https://authproxy.app) as code: sites, identity providers, access policies, service accounts,
 MCP servers, rate-limit policies and their attachments. Apache-2.0.
 
-> **Status: released.** v0.1.0 is on the Terraform Registry as
+> **Status: released.** It is on the Terraform Registry as
 > [`getauthproxy/authproxy`](https://registry.terraform.io/providers/getauthproxy/authproxy/latest). Changes are listed
 > in [CHANGELOG.md](CHANGELOG.md).
 
@@ -48,6 +48,20 @@ provider "authproxy" {
 
 Terraform or OpenTofu 1.11 or later: the tests run on the oldest and the newest of both. (Terraform 1.11.0
 itself fails on a variable that is both `sensitive` and `ephemeral`; 1.11.1 fixed it.)
+
+`terraform init` installs the provider from the Terraform Registry. **With OpenTofu, install it by hand for now**: the
+provider isn't on the OpenTofu Registry yet, so `tofu init` alone doesn't find it. On Linux or macOS:
+
+1. From the [releases](https://github.com/getauthproxy/terraform-provider-authproxy/releases), download the zip for your
+   platform and `SHA256SUMS`, and compare the checksum. Don't unpack the zip.
+2. Put it where OpenTofu looks for local providers, then run `tofu init`:
+
+   ```sh
+   dir=~/.terraform.d/plugins/registry.opentofu.org/getauthproxy/authproxy
+   mkdir -p "$dir" && mv terraform-provider-authproxy_*.zip "$dir"/
+   ```
+
+While that folder exists, OpenTofu uses only the versions in it: remove it once the provider is on the OpenTofu Registry.
 
 At configure time the provider reads AuthProxy's operation index (`GET /api/_manifest?index=true`): when AuthProxy
 lacks an operation this provider version calls, the plan stops before anything is read or written, naming the

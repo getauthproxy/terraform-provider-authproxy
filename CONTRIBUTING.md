@@ -134,6 +134,11 @@ request, anyone who can push to it directly gets a job in the `release-bot` envi
    one starts from a fresh branch.
 9. On `registry.terraform.io`: sign in with GitHub, add the public key (the same fingerprint) to the `getauthproxy`
    namespace, publish the provider from this repository.
+10. On the OpenTofu Registry, once, by a public member of the `getauthproxy` organization, in GitHub's web forms at
+    <https://github.com/opentofu/registry/issues/new/choose>: "Submit new Provider" with
+    `getauthproxy/terraform-provider-authproxy`, then "Submit new Provider Signing Key" with the ASCII-armored **public**
+    key (the same fingerprint). It finds later releases by itself. Then remove the by-hand install from the README and
+    `templates/index.md.tmpl`.
 
 ### Each release
 
