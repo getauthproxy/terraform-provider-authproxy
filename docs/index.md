@@ -58,6 +58,9 @@ Terraform or OpenTofu 1.11 or later (write-only arguments keep secrets out of st
 needs 1.12. Terraform 1.11.0 itself fails on a variable that is both `sensitive` and `ephemeral`, as in the examples:
 use 1.11.1 or later.
 
+With OpenTofu, `tofu init` finds the provider only once it is listed on the OpenTofu Registry. Until then, install it from
+the release files, as the [README](https://github.com/getauthproxy/terraform-provider-authproxy#configuration) shows.
+
 ## Secrets stay out of state
 
 - A secret you give (an identity provider's client secret, an MCP server's token) is a write-only argument
